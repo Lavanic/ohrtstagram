@@ -81,7 +81,7 @@ FOUNDATION_EXPORT void OhrtProbeUser(id user, BOOL mine);
 // `OhrtUnfollowedTake` is handed a list that was read to its end;
 // `OhrtUnfollowedState` is what the calico jack tab shows: "events" (pk,
 // username, seen, missed, settled), "waiting", "readAt", "firstAt",
-// "listed", "reading" while one is being read, "problem", "availableAt",
+// "listed", "reading" while one is being read, "problem", "askAt",
 // "mayAsk". Main thread. kOhrtUnfollowedChangedNotification is posted when
 // any of it changes.
 FOUNDATION_EXPORT NSString *const kOhrtUnfollowedKey;

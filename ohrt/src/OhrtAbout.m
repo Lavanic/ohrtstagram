@@ -683,8 +683,9 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     NSArray<NSDictionary *> *events = state[@"events"];
     NSUInteger waiting = [state[@"waiting"] unsignedIntegerValue];
-    NSString *how = @"Insta\u2060gram never says who unfollows you. Your followers list is read about once a day and held against the last reading. An account is named here once it "
-                    @"has been missing from two readings hours apart, so a list that came back with someone left out names nobody. It can't tell someone who unfollowed you from "
+    NSString *how = @"Insta\u2060gram never says who unfollows you. When you open this tab your followers list is read again, at most once a day, if your follower count has moved "
+                    @"(and once a week anyway), and held against the last reading. An account is named here once it has been missing from two or more readings hours apart, so a "
+                    @"list that came back with someone left out names nobody. Anyone named who turns up in a later list is taken off again. It can't tell someone who unfollowed you from "
                     @"an account that was deleted, deactivated or that blocked you, or from one you removed yourself.";
 
     NSMutableArray<OhrtAboutRow *> *rows = [NSMutableArray array];
@@ -702,7 +703,7 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
         if (waiting) value = [NSString stringWithFormat:@"%lu to confirm", (unsigned long)waiting];
     }
     NSMutableString *about = [how mutableCopy];
-    if (waiting) [about appendFormat:@"\n\n%lu missing from the last reading and not named yet. The next reading settles it.", (unsigned long)waiting];
+    if (waiting) [about appendFormat:@"\n\n%lu missing from the last reading and not named yet. A later reading settles it.", (unsigned long)waiting];
     if (state[@"problem"]) [about appendFormat:@"\n\n%@", state[@"problem"]];
     BOOL mayAsk = [state[@"mayAsk"] boolValue];
     if (mayAsk) [about appendString:@"\n\nTap this row again to read your followers now. It takes a few minutes; keep the app open."];

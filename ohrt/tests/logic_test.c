@@ -422,9 +422,41 @@ static void unfollowers(void) {
     OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, 1, absent, &absentCount, 16, settled, &settledCount, 16);
     CHECK("missing while the count stayed put needs a third reading", absentCount == 1 && absent[0].needed == 3);
     absentCount = 0;
+    unsigned long long three_gone[] = {10, 20};
+    OhrtFollowersCompare(first, 5, three_gone, 2, 1 * d, 2 * d, 6 * hour, 1, absent, &absentCount, 16, settled, &settledCount, 16);
+    CHECK("one left out among two who left makes all three wait", absentCount == 3 && absent[0].needed == 3 && absent[2].needed == 3);
+    absentCount = 0;
     unsigned long long two_gone[] = {10, 20, 50};
     OhrtFollowersCompare(first, 5, two_gone, 3, 1 * d, 2 * d, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
     CHECK("missing while the count fell with them needs two", absentCount == 2 && absent[0].needed == 2 && absent[1].needed == 2);
+
+    // The gap that later readings are held to.
+    CHECK("the first gap is kept", OhrtGapKept(-1, 18, 0) == 18);
+    CHECK("a wider gap with nobody missing or waiting is kept", OhrtGapKept(18, 25, 0) == 25);
+    CHECK("a wider gap with someone missing is not", OhrtGapKept(18, 25, 3) == 18);
+    CHECK("a narrower gap always is", OhrtGapKept(18, 7, 3) == 7);
+    CHECK("a gap far wider than those missing explain is the count running ahead", OhrtGapKept(0, 30, 1) == 30);
+    CHECK("no count leaves the gap as it was", OhrtGapKept(18, -1, 0) == 18);
+
+    // Plans for a reading.
+    OhrtReadingPlan plan = OhrtPlanReading(2478, 2496, 2480, 18, 0, 0);
+    CHECK("a whole reading is used with no growth", plan.use && plan.growth == 0 && plan.shortRuns == 0);
+    plan = OhrtPlanReading(2470, 2498, 2480, 18, 0, 0);
+    CHECK("a reading a little behind is used and its growth passed on", plan.use && plan.growth == 10);
+    plan = OhrtPlanReading(2470, 0, 2480, 18, 0, 0);
+    CHECK("with no count the newly missing must wait for a third reading", plan.use && plan.growth > 0);
+    plan = OhrtPlanReading(2440, 2498, 2480, 18, 0, 0);
+    CHECK("a short reading is thrown away and counted", !plan.use && plan.shortRuns == 1 && plan.shortListed == 2440);
+    plan = OhrtPlanReading(2441, 2498, 2480, 18, 1, 2440);
+    CHECK("a second like it is thrown away too", !plan.use && plan.shortRuns == 2);
+    plan = OhrtPlanReading(2439, 2498, 2480, 18, 2, 2441);
+    CHECK("a third like it is used, doubted, and the gap left alone", plan.use && plan.growth > 0 && plan.gapBefore == 18 && plan.shortRuns == 0);
+    plan = OhrtPlanReading(2300, 2498, 2480, 18, 2, 2441);
+    CHECK("a third unlike them starts the count over", !plan.use && plan.shortRuns == 1);
+    plan = OhrtPlanReading(50, 2498, 0, -1, 2, 50);
+    CHECK("a list cut to a fraction is never used", !plan.use);
+    plan = OhrtPlanReading(0, 2498, 2480, 18, 2, 0);
+    CHECK("an empty list is never used", !plan.use);
 
     // One settling, one coming back and one newly missing, all at once.
     OhrtAbsent mixed[8] = {{30, 1 * d, 0.5 * d, 1, 2}, {40, 1 * d, 0.5 * d, 1, 2}};
@@ -537,7 +569,7 @@ static size_t sim_take(SimEngine *engine, const SimSet *list, long expected, dou
     engine->snapshot = *list;
     engine->has = 1;
     engine->readAt = now;
-    engine->gap = OhrtGapKept(plan.gapBefore, OhrtFollowersGap(listed, expected), missing);
+    engine->gap = OhrtGapKept(plan.gapBefore, OhrtFollowersGap(listed, expected), missing + engine->absentCount);
     return settledCount;
 }
 
@@ -663,9 +695,9 @@ static void unfollowers_simulated(void) {
         CHECK("nobody is named before missing two used readings", tally.namedTooSoon == 0);
         CHECK("nobody in a list that was used stays named or waiting", tally.overlap == 0);
         CHECK("nobody who still follows is named once a whole list is in", tally.standingWrong == 0);
-        if (mode == SimClean || mode == SimStaleCount || mode == SimNoCount || mode == SimBigCut || mode == SimTiny) {
-            CHECK("with whole lists, or cuts too big to pass, nobody who follows is ever named", tally.wrong == 0);
-        }
+        // Small cuts can still name someone when the very same cut comes
+        // back reading after reading; the rest never do.
+        if (mode != SimSmallCut) CHECK("nobody who still follows is ever named", tally.wrong == 0);
         if (mode == SimCapped) {
             CHECK("a capped list is never used and names nobody", tally.usedReadings == 0 && tally.named == 0);
         } else {
