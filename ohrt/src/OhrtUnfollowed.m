@@ -56,10 +56,33 @@ static NSMutableDictionary *OhrtUnfollowedLoad(NSString *account) {
     NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:OhrtUnfollowedPath(account)];
     NSMutableDictionary *kept = [NSMutableDictionary dictionary];
     if ([saved isKindOfClass:[NSDictionary class]]) {
-        if ([saved[@"followers"] isKindOfClass:[NSDictionary class]]) kept[@"followers"] = saved[@"followers"];
-        if ([saved[@"waiting"] isKindOfClass:[NSDictionary class]]) kept[@"waiting"] = saved[@"waiting"];
-        if ([saved[@"events"] isKindOfClass:[NSArray class]]) kept[@"events"] = saved[@"events"];
-        for (NSString *key in @[ @"readAt", @"triedAt", @"brokeAt", @"firstAt", @"expected", @"listed" ]) {
+        // Each entry is checked, not only the three holding them: a file
+        // that has been damaged must not bring the reading down.
+        NSMutableDictionary *followers = [NSMutableDictionary dictionary], *waiting = [NSMutableDictionary dictionary];
+        NSMutableArray *events = [NSMutableArray array];
+        NSDictionary *list = [saved[@"followers"] isKindOfClass:[NSDictionary class]] ? saved[@"followers"] : nil;
+        for (id account in list) {
+            if ([account isKindOfClass:[NSString class]] && [list[account] isKindOfClass:[NSString class]]) followers[account] = list[account];
+        }
+        list = [saved[@"waiting"] isKindOfClass:[NSDictionary class]] ? saved[@"waiting"] : nil;
+        for (id account in list) {
+            NSDictionary *entry = list[account];
+            if (![account isKindOfClass:[NSString class]] || ![entry isKindOfClass:[NSDictionary class]]) continue;
+            if (![entry[@"first"] isKindOfClass:[NSNumber class]] || ![entry[@"misses"] isKindOfClass:[NSNumber class]]) continue;
+            waiting[account] = @{@"username" : [entry[@"username"] isKindOfClass:[NSString class]] ? entry[@"username"] : @"", @"first" : entry[@"first"],
+                                 @"seen" : [entry[@"seen"] isKindOfClass:[NSNumber class]] ? entry[@"seen"] : @0, @"misses" : entry[@"misses"],
+                                 @"needed" : [entry[@"needed"] isKindOfClass:[NSNumber class]] ? entry[@"needed"] : @2};
+        }
+        for (NSDictionary *event in [saved[@"events"] isKindOfClass:[NSArray class]] ? saved[@"events"] : @[]) {
+            if (![event isKindOfClass:[NSDictionary class]] || ![event[@"pk"] isKindOfClass:[NSString class]] || ![event[@"missed"] isKindOfClass:[NSNumber class]]) continue;
+            [events addObject:@{@"pk" : event[@"pk"], @"username" : [event[@"username"] isKindOfClass:[NSString class]] ? event[@"username"] : @"",
+                                @"seen" : [event[@"seen"] isKindOfClass:[NSNumber class]] ? event[@"seen"] : @0, @"missed" : event[@"missed"],
+                                @"settled" : [event[@"settled"] isKindOfClass:[NSNumber class]] ? event[@"settled"] : event[@"missed"]}];
+        }
+        if (followers.count) kept[@"followers"] = followers;
+        if (waiting.count) kept[@"waiting"] = waiting;
+        if (events.count) kept[@"events"] = events;
+        for (NSString *key in @[ @"readAt", @"triedAt", @"brokeAt", @"firstAt", @"expected", @"listed", @"gap", @"shortRuns", @"shortListed" ]) {
             if ([saved[key] isKindOfClass:[NSNumber class]]) kept[key] = saved[key];
         }
     }
@@ -71,7 +94,22 @@ static NSMutableDictionary *OhrtUnfollowedLoad(NSString *account) {
 
 static void OhrtUnfollowedSave(void) {
     if (!gOhrtUnfollowedKept || !gOhrtUnfollowedAccount.length) return;
-    if (![gOhrtUnfollowedKept writeToFile:OhrtUnfollowedPath(gOhrtUnfollowedAccount) atomically:YES]) OhrtLog(@"unfollowed: the list could not be saved");
+    // Made into a file here, written off the main thread, one at a time
+    // so that a later save cannot land before an earlier one.
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:gOhrtUnfollowedKept format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    NSString *path = OhrtUnfollowedPath(gOhrtUnfollowedAccount);
+    if (!data) {
+        OhrtLog(@"unfollowed: the list could not be made into a file");
+        return;
+    }
+    static dispatch_queue_t writing;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        writing = dispatch_queue_create("ohrt.unfollowed", DISPATCH_QUEUE_SERIAL);
+    });
+    dispatch_async(writing, ^{
+        if (![data writeToFile:path atomically:YES]) OhrtLog(@"unfollowed: the list could not be saved");
+    });
 }
 
 static void OhrtUnfollowedChanged(void) {
@@ -105,19 +143,29 @@ void OhrtUnfollowedTake(NSString *account, NSDictionary<NSString *, NSString *> 
     NSTimeInterval now = [NSDate date].timeIntervalSince1970;
     NSDictionary<NSString *, NSString *> *before = kept[@"followers"];
     long listed = (long)followers.count, listedBefore = (long)before.count;
+    // Whether to use the reading, and how to judge it, is OhrtLogic.h's.
+    OhrtReadingPlan plan = OhrtPlanReading(listed, expected, listedBefore, kept[@"gap"] ? [kept[@"gap"] longValue] : -1, [kept[@"shortRuns"] intValue], [kept[@"shortListed"] longValue]);
+    long gapBefore = plan.gapBefore;
+    kept[@"shortRuns"] = @(plan.shortRuns);
+    kept[@"shortListed"] = @(plan.shortListed);
+    // Saved before anything else, so that a reading that goes wrong below
+    // still counts as one made.
     kept[@"triedAt"] = @(now);
+    OhrtUnfollowedSave();
 
-    if (OhrtFollowersShort(listed, expected, listedBefore, [kept[@"expected"] longValue])) {
+    if (!plan.use) {
         // Not used at all: the last list stays the one to hold the next against.
-        gOhrtUnfollowedProblem = [NSString stringWithFormat:@"The last reading came back short (%@ of %@), so it wasn't used.", OhrtGrouped(listed), OhrtGrouped(expected)];
-        OhrtLog(@"unfollowed: a reading of %ld came back short of %ld and was not used", listed, expected);
-        OhrtUnfollowedSave();
+        gOhrtUnfollowedProblem = expected > 0 ? [NSString stringWithFormat:@"The last reading came back short (%@ of %@), so it wasn't used.", OhrtGrouped(listed), OhrtGrouped(expected)]
+                                              : [NSString stringWithFormat:@"The last reading came back short (%@, after %@), so it wasn't used.", OhrtGrouped(listed), OhrtGrouped(listedBefore)];
+        OhrtLog(@"unfollowed: a reading of %ld came back short (Instagram counts %ld, the last reading had %ld) and was not used", listed, expected, listedBefore);
         OhrtUnfollowedChanged();
         return;
     }
     gOhrtUnfollowedProblem = nil;
 
+    long gap = OhrtFollowersGap(listed, expected);
     NSUInteger named = 0, newlyMissing = 0;
+    NSArray *earlier = kept[@"events"] ?: @[];
     if (before.count) {
         NSDictionary<NSString *, NSDictionary *> *waiting = kept[@"waiting"] ?: @{};
         size_t beforeCount = 0, nowCount = 0, absentCount = 0, settledCount = 0;
@@ -129,12 +177,12 @@ void OhrtUnfollowedTake(NSString *account, NSDictionary<NSString *, NSString *> 
             for (NSString *one in waiting) {
                 NSDictionary *entry = waiting[one];
                 unsigned long long value = strtoull(one.UTF8String, NULL, 10);
-                if (!value || ![entry isKindOfClass:[NSDictionary class]]) continue;
+                if (!value) continue;
                 OhrtAbsent held = {value, [entry[@"first"] doubleValue], [entry[@"seen"] doubleValue], [entry[@"misses"] intValue], MAX([entry[@"needed"] intValue], 2)};
                 absent[absentCount++] = held;
-                if ([entry[@"username"] isKindOfClass:[NSString class]]) names[one] = entry[@"username"];
+                names[one] = entry[@"username"];
             }
-            newlyMissing = OhrtFollowersCompare(beforeIds, beforeCount, nowIds, nowCount, [kept[@"readAt"] doubleValue], now, kOhrtSettleApart, absent, &absentCount, room, settled,
+            newlyMissing = OhrtFollowersCompare(beforeIds, beforeCount, nowIds, nowCount, [kept[@"readAt"] doubleValue], now, kOhrtSettleApart, plan.growth, absent, &absentCount, room, settled,
                                                 &settledCount, room);
             NSMutableDictionary<NSString *, NSDictionary *> *still = [NSMutableDictionary dictionary];
             for (size_t index = 0; index < absentCount; index++) {
@@ -153,34 +201,49 @@ void OhrtUnfollowedTake(NSString *account, NSDictionary<NSString *, NSString *> 
                 return when != NSOrderedSame ? when : [a[@"username"] caseInsensitiveCompare:b[@"username"]];
             }];
             named = events.count;
-            NSArray *earlier = kept[@"events"] ?: @[];
-            NSArray *all = [events arrayByAddingObjectsFromArray:earlier];
-            kept[@"events"] = all.count > kOhrtEventsKept ? [all subarrayWithRange:NSMakeRange(0, kOhrtEventsKept)] : all;
+            earlier = [events arrayByAddingObjectsFromArray:earlier];
             kept[@"waiting"] = still;
         }
         free(beforeIds);
         free(nowIds);
         free(absent);
         free(settled);
-    } else {
-        kept[@"firstAt"] = @(now);
     }
+    // Anyone named before who is in this list again is taken off: either
+    // they follow again, or they never left and a list had them missing.
+    NSMutableArray<NSDictionary *> *standing = [NSMutableArray array];
+    for (NSDictionary *event in earlier) {
+        if (!followers[event[@"pk"]]) [standing addObject:event];
+    }
+    NSUInteger back = earlier.count - standing.count;
+    kept[@"events"] = standing.count > kOhrtEventsKept ? [standing subarrayWithRange:NSMakeRange(0, kOhrtEventsKept)] : standing;
+
+    if (!kept[@"firstAt"]) kept[@"firstAt"] = @(now);
     kept[@"followers"] = [followers copy];
     kept[@"readAt"] = @(now);
-    kept[@"expected"] = @(expected);
     kept[@"listed"] = @(listed);
-    OhrtLog(@"unfollowed: a reading of %ld (Instagram counts %ld), %lu newly missing, %lu waiting, %lu named", listed, expected, (unsigned long)newlyMissing, (unsigned long)[kept[@"waiting"] count],
-            (unsigned long)named);
+    // An unknown count is not kept in place of a known one.
+    if (expected > 0) kept[@"expected"] = @(expected);
+    long gapKept = OhrtGapKept(gapBefore, gap, newlyMissing);
+    if (gapKept >= 0) kept[@"gap"] = @(gapKept);
+    else [kept removeObjectForKey:@"gap"];
+    OhrtLog(@"unfollowed: a reading of %ld (Instagram counts %ld), %lu newly missing, %lu waiting, %lu named, %lu back", listed, expected, (unsigned long)newlyMissing,
+            (unsigned long)[kept[@"waiting"] count], (unsigned long)named, (unsigned long)back);
     OhrtUnfollowedSave();
     OhrtUnfollowedChanged();
+}
+
+// The last time the list was read, tried, or cut short.
+static NSTimeInterval OhrtUnfollowedLast(NSDictionary *kept) {
+    return MAX(MAX([kept[@"readAt"] doubleValue], [kept[@"triedAt"] doubleValue]), [kept[@"brokeAt"] doubleValue]);
 }
 
 BOOL OhrtUnfollowedMayAsk(void) {
     if (!OhrtFeature(kOhrtUnfollowedKey) || OhrtSafeLaunch() || gOhrtUnfollowedBusy || OhrtFollowersBusy()) return NO;
     NSMutableDictionary *kept = OhrtUnfollowedLoad(OhrtUnfollowedAccount());
-    if (!kept) return NO;
-    NSTimeInterval now = [NSDate date].timeIntervalSince1970, last = MAX([kept[@"readAt"] doubleValue], [kept[@"triedAt"] doubleValue]);
-    if (last > 0 && now >= last && now - last < kOhrtReadWhenAsked) return NO;
+    if (!kept || OhrtMissing(@"followback")) return NO;
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970, last = OhrtUnfollowedLast(kept);
+    if (last > 0 && now - last < kOhrtReadWhenAsked) return NO;
     return OhrtFollowersReadAvailableAt() <= now;
 }
 
@@ -192,7 +255,7 @@ void OhrtUnfollowedLook(BOOL asked) {
     if (!kept) return;
     NSTimeInterval now = [NSDate date].timeIntervalSince1970, last = MAX([kept[@"readAt"] doubleValue], [kept[@"triedAt"] doubleValue]);
     NSTimeInterval broke = [kept[@"brokeAt"] doubleValue];
-    if (!asked && broke > 0 && now >= broke && now - broke < kOhrtReadWhenAsked) return;
+    if (!asked && broke > 0 && now - broke < kOhrtReadWhenAsked) return;
     if (asked ? !OhrtUnfollowedMayAsk() : !OhrtFollowersDue(now, last, [kept[@"expected"] longValue], OhrtUnfollowedCountNow(), [kept[@"waiting"] count] > 0, kOhrtReadLeast, kOhrtReadMost)) return;
     if (OhrtFollowersReadAvailableAt() > now) return;
 
@@ -202,8 +265,15 @@ void OhrtUnfollowedLook(BOOL asked) {
     }, ^(NSDictionary<NSString *, NSString *> *followers, NSString *problem) {
         gOhrtUnfollowedBusy = NO;
         gOhrtUnfollowedReading = 0;
-        // Only for the account it was started for.
-        if (![account isEqualToString:OhrtUnfollowedAccount()]) return;
+        // Only for the account it was started for. Its file is still told
+        // that a reading was spent.
+        if (![account isEqualToString:OhrtUnfollowedAccount()]) {
+            NSMutableDictionary *other = [[NSDictionary dictionaryWithContentsOfFile:OhrtUnfollowedPath(account)] mutableCopy] ?: [NSMutableDictionary dictionary];
+            other[@"brokeAt"] = @([NSDate date].timeIntervalSince1970);
+            [other writeToFile:OhrtUnfollowedPath(account) atomically:YES];
+            OhrtUnfollowedChanged();
+            return;
+        }
         if (followers) {
             OhrtTry(@"unfollowed", ^{
                 OhrtUnfollowedTake(account, followers, OhrtUnfollowedCountNow());
@@ -237,8 +307,9 @@ NSDictionary *OhrtUnfollowedState(void) {
     }
     if (gOhrtUnfollowedBusy) state[@"reading"] = @(gOhrtUnfollowedReading);
     if (gOhrtUnfollowedProblem) state[@"problem"] = gOhrtUnfollowedProblem;
-    NSTimeInterval available = OhrtFollowersReadAvailableAt();
-    if (available > 0) state[@"availableAt"] = @(available);
+    // When a reading may next be asked for.
+    NSTimeInterval askAt = MAX(OhrtFollowersReadAvailableAt(), OhrtUnfollowedLast(kept) > 0 ? OhrtUnfollowedLast(kept) + kOhrtReadWhenAsked : 0);
+    if (askAt > 0) state[@"askAt"] = @(askAt);
     state[@"mayAsk"] = @(OhrtUnfollowedMayAsk());
     return state;
 }

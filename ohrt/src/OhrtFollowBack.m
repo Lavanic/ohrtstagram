@@ -390,8 +390,9 @@ static NSString *OhrtSessionAccount(id session) {
     [self.scan cancel];
     self.scan = nil;
     self.followers = nil;
+    // A reading of the followers alone leaves what the last check said.
+    if (self.state != OhrtCheckFollowersOnly) self.note = note;
     self.state = OhrtCheckIdle;
-    self.note = note;
     void (^done)(NSDictionary *, NSString *) = self.onlyDone;
     self.onlyDone = nil;
     self.onlyProgress = nil;
@@ -404,12 +405,13 @@ static NSString *OhrtSessionAccount(id session) {
 // now.
 - (BOOL)readFollowersOnly:(void (^)(NSUInteger read))progress done:(void (^)(NSDictionary<NSString *, NSString *> *followers, NSString *problem))done {
     if (self.state != OhrtCheckIdle || ![self load] || [self availableAt] || OhrtMissing(@"followback")) return NO;
-    self.note = nil;
     self.state = OhrtCheckFollowersOnly;
     OhrtLog(@"unfollowed: reading the followers");
+    CFTimeInterval began = CACurrentMediaTime();
     __weak typeof(self) weakSelf = self;
     [self readList:@"followers" then:^(NSDictionary *followers) {
         OhrtFollowBack *strongSelf = weakSelf;
+        OhrtLog(@"unfollowed: %lu followers read in %u pages over %.0f seconds", (unsigned long)followers.count, strongSelf.scan.pages, CACurrentMediaTime() - began);
         void (^finished)(NSDictionary *, NSString *) = strongSelf.onlyDone;
         strongSelf.onlyDone = nil;
         strongSelf.onlyProgress = nil;
@@ -552,7 +554,13 @@ static long OhrtCount(id boxed) {
     OhrtLog(@"follow back: done, %lu followers, %lu following, %lu not following back", (unsigned long)self.followers.count, (unsigned long)following.count, (unsigned long)accounts.count);
     // The followers were read to their end, so they also serve to tell who
     // has stopped following.
-    if (sameAccount) OhrtUnfollowedTake(self.account, OhrtUsernames(self.followers), expected);
+    if (sameAccount && OhrtFeature(kOhrtUnfollowedKey) && !OhrtSafeLaunch()) {
+        NSString *account = self.account;
+        NSDictionary<NSString *, NSString *> *names = OhrtUsernames(self.followers);
+        OhrtTry(@"unfollowed", ^{
+            OhrtUnfollowedTake(account, names, expected);
+        });
+    }
 
     self.accounts = accounts;
     self.live = live;

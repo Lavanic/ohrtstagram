@@ -255,24 +255,30 @@ static inline double OhrtNextCheckAt(double now, double checkedAt, double starte
 
 // Whether a followers list that was read to its end still came back short.
 // Instagram's own count runs a little ahead of what the list holds
-// (accounts it counts and does not list), by about the same amount from one
-// reading to the next. The first reading is held to the loose rule above;
-// later ones may fall behind the count by 1 in 100, or 10, more than the
-// last one did.
-static inline int OhrtFollowersShort(long listed, long expected, long listedBefore, long expectedBefore) {
-    if (expected <= 0) return 0;
-    if (listedBefore <= 0 || expectedBefore <= 0) return OhrtListLooksShort(listed, expected);
-    long gapBefore = expectedBefore - listedBefore, gap = expected - listed;
-    if (gapBefore < 0) gapBefore = 0;
+// (accounts it counts and does not list). `gapBefore` is the smallest that
+// gap has been at a reading nobody was missing from, or -1 when there has
+// been none. A reading may fall behind the count by 1 in 100, or 10, more
+// than that; the first reading is held to the loose rule above. With no
+// count to go by, the list is held against the last one instead. An empty
+// list where there was one is always short.
+static inline int OhrtFollowersShort(long listed, long expected, long listedBefore, long gapBefore) {
+    if (listedBefore > 0 && listed <= 0) return 1;
+    if (expected <= 0) {
+        if (listedBefore <= 0) return 0;
+        long room = listedBefore / 100 > 10 ? listedBefore / 100 : 10;
+        return listed < listedBefore - room;
+    }
+    if (listedBefore <= 0 || gapBefore < 0) return OhrtListLooksShort(listed, expected);
     long slack = expected / 100 > 10 ? expected / 100 : 10;
-    return gap > gapBefore + slack;
+    return expected - listed > gapBefore + slack;
 }
 
 // Whether so many are missing at once that the reading is doubted, not the
-// people: more than 1 in 25 of the last list, or 20.
+// people: more than 1 in 25 of the last list, or 20, or more than a
+// quarter of a small one.
 static inline int OhrtTooManyMissing(long missing, long listedBefore) {
     long most = listedBefore / 25 > 20 ? listedBefore / 25 : 20;
-    return missing > most;
+    return missing > most || (missing > 3 && missing * 4 > listedBefore);
 }
 
 // Whether an account missing from the list is settled as gone from it: it
@@ -308,11 +314,14 @@ static inline int OhrtAccountIn(const unsigned long long *sorted, size_t count, 
 // are account ids in rising order. `absent` holds the accounts waiting to
 // be settled and is brought up to date in place: one that is back in the
 // list is let go, one still missing is counted again, and one newly
-// missing is added. Those now settled are moved to `settled`. When more go
-// missing in one reading than is believable, they need a third reading.
+// missing is added. Those now settled are moved to `settled`. The newly
+// missing need a third reading when there are more of them than is
+// believable, or when the list fell behind Instagram's count by about as
+// many as went missing (`gapGrowth`, 0 when not known): people who
+// unfollow take the count down with them, people left out of a list do not.
 // Returns how many were newly missing.
 static inline size_t OhrtFollowersCompare(const unsigned long long *before, size_t beforeCount, const unsigned long long *now, size_t nowCount,
-                                          double readBefore, double readNow, double apart, OhrtAbsent *absent, size_t *absentCount,
+                                          double readBefore, double readNow, double apart, long gapGrowth, OhrtAbsent *absent, size_t *absentCount,
                                           size_t absentRoom, OhrtAbsent *settled, size_t *settledCount, size_t settledRoom) {
     size_t kept = 0;
     *settledCount = 0;
@@ -328,17 +337,76 @@ static inline size_t OhrtFollowersCompare(const unsigned long long *before, size
     }
     size_t missing = 0;
     for (size_t index = 0; index < beforeCount; index++) missing += !OhrtAccountIn(now, nowCount, before[index]);
-    int needed = OhrtTooManyMissing((long)missing, (long)beforeCount) ? 3 : 2;
+    int needed = OhrtTooManyMissing((long)missing, (long)beforeCount) || (missing > 0 && gapGrowth > 0 && gapGrowth * 2 >= (long)missing) ? 3 : 2;
+    // Only those that were waiting before this reading can already be
+    // there; the ones added below are each in `before` once.
+    size_t waitingBefore = kept;
     for (size_t index = 0; index < beforeCount && kept < absentRoom; index++) {
         if (OhrtAccountIn(now, nowCount, before[index])) continue;
         int waiting = 0;
-        for (size_t other = 0; other < kept && !waiting; other++) waiting = absent[other].account == before[index];
+        for (size_t other = 0; other < waitingBefore && !waiting; other++) waiting = absent[other].account == before[index];
         if (waiting) continue;
         OhrtAbsent one = {before[index], readNow, readBefore, 1, needed};
         absent[kept++] = one;
     }
     *absentCount = kept;
     return missing;
+}
+
+// What to do with a reading that was read to its end, before it is held
+// against the last one.
+typedef struct {
+    int use;          // 0: thrown away, the last list stays
+    long gapBefore;   // the gap it was judged by, -1 when there was none
+    long growth;      // what OhrtFollowersCompare is given as gapGrowth
+    int shortRuns;    // short readings in a row, to be kept
+    long shortListed; // the size of the last short one, to be kept
+} OhrtReadingPlan;
+
+// The gap between Instagram's count and the list, or -1 with no count.
+static inline long OhrtFollowersGap(long listed, long expected) {
+    if (expected <= 0) return -1;
+    return expected > listed ? expected - listed : 0;
+}
+
+// A short reading is thrown away. But the count it is held to is only as
+// fresh as the app's last look at your own profile, and if that has gone
+// stale every reading would be short for good. So when three short
+// readings in a row agree with each other (to within 1 in 100, or 10), it
+// is the count that is taken to be off: the third is used, with everyone
+// newly missing made to wait for a third reading. The gap later readings
+// are held to is left where it was, so a list that keeps coming back cut
+// is used one time in three at most. An empty list is never used this
+// way, nor one far under the count.
+static inline OhrtReadingPlan OhrtPlanReading(long listed, long expected, long listedBefore, long gapBefore, int shortRuns, long shortListed) {
+    OhrtReadingPlan plan = {1, gapBefore, 0, 0, 0};
+    long gap = OhrtFollowersGap(listed, expected);
+    if (!OhrtFollowersShort(listed, expected, listedBefore, gapBefore)) {
+        plan.growth = gap >= 0 && gapBefore >= 0 ? gap - gapBefore : 0;
+        return plan;
+    }
+    long room = listed / 100 > 10 ? listed / 100 : 10;
+    long apart = listed > shortListed ? listed - shortListed : shortListed - listed;
+    plan.shortRuns = shortRuns > 0 && shortListed > 0 && apart <= room ? shortRuns + 1 : 1;
+    plan.shortListed = listed;
+    // Only a list that is still most of what Instagram counts: one cut to
+    // a fraction (Instagram caps some accounts' lists) is never used.
+    if (plan.shortRuns < 3 || listed <= 0 || OhrtListLooksShort(listed, expected)) {
+        plan.use = 0;
+        return plan;
+    }
+    plan.shortRuns = 0;
+    plan.shortListed = 0;
+    plan.growth = listedBefore + 1;
+    return plan;
+}
+
+// The gap the next reading is held to. It starts with the first reading
+// and afterwards only moves when nobody was newly missing, or downwards:
+// a list that lost people must not make the next loss look normal.
+static inline long OhrtGapKept(long gapBefore, long gap, size_t newlyMissing) {
+    if (gap < 0) return gapBefore;
+    return gapBefore < 0 || newlyMissing == 0 || gap < gapBefore ? gap : gapBefore;
 }
 
 // Whether to read the list again without being asked. Never sooner than

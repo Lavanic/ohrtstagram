@@ -137,11 +137,17 @@ static NSString *OhrtAboutFit(NSString *text, NSInteger width) {
 @property (nonatomic) double part;
 // For a ranked row: its place in the list, from 1.
 @property (nonatomic) NSUInteger place;
-// Done when the row is tapped, in place of showing what it means.
+// Done when the row is tapped a second time, while what it means is shown.
 @property (nonatomic, copy) void (^action)(void);
+// What tells the row from every other on the page, when its label does not.
+@property (nonatomic, copy) NSString *key;
+- (NSString *)identity;
 @end
 
 @implementation OhrtAboutRow
+- (NSString *)identity {
+    return self.key ?: self.label;
+}
 @end
 
 @interface OhrtAboutBox : NSObject
@@ -312,7 +318,7 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
 
 - (CGRect)areaOfRowLabelled:(NSString *)label {
     for (NSArray *hit in _hits) {
-        if ([((OhrtAboutRow *)hit[1]).label isEqualToString:label]) return [hit[0] CGRectValue];
+        if ([[(OhrtAboutRow *)hit[1] identity] isEqualToString:label]) return [hit[0] CGRectValue];
     }
     return CGRectZero;
 }
@@ -461,7 +467,7 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
             CGRect area = CGRectMake([self x:grid && second ? middle : 1], [self y:line], (grid ? middle - 1 : columns - 2) * _cw, _ch);
             if (collect && (item.about.length || item.action)) [_hits addObject:@[ [NSValue valueWithCGRect:area], item ]];
             if (!seen) continue;
-            if (self.selected && [item.label isEqualToString:self.selected]) {
+            if (self.selected && [[item identity] isEqualToString:self.selected]) {
                 [OhrtAboutHex(kOhrtAboutOff) setFill];
                 UIRectFill(CGRectInset(area, grid ? _cw * 0.5 : 0, 1));
             }
@@ -647,6 +653,13 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
 
 // The followers list moved on: it is being read, or a reading has ended.
 - (void)listChanged {
+    // A reading tells of every page; the screen is redrawn once a second
+    // at most.
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(listSettled) object:nil];
+    [self performSelector:@selector(listSettled) withObject:nil afterDelay:1];
+}
+
+- (void)listSettled {
     if (!self.view.window) return;
     OhrtTry(@"about", ^{
         [self build];
@@ -692,8 +705,9 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
     if (waiting) [about appendFormat:@"\n\n%lu missing from the last reading and not named yet. The next reading settles it.", (unsigned long)waiting];
     if (state[@"problem"]) [about appendFormat:@"\n\n%@", state[@"problem"]];
     BOOL mayAsk = [state[@"mayAsk"] boolValue];
+    if (mayAsk) [about appendString:@"\n\nTap this row again to read your followers now. It takes a few minutes; keep the app open."];
     if (!state[@"reading"] && !mayAsk) {
-        NSTimeInterval at = MAX([state[@"availableAt"] doubleValue], [state[@"readAt"] doubleValue] + 3 * 3600);
+        NSTimeInterval at = [state[@"askAt"] doubleValue];
         static NSDateFormatter *clock;
         if (!clock) {
             clock = [NSDateFormatter new];
@@ -703,6 +717,8 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
         if (at > now) [about appendFormat:@"\n\nReadings are spaced out so Insta\u2060gram doesn't limit your account. The next one can start at %@.", [clock stringFromDate:[NSDate dateWithTimeIntervalSince1970:at]]];
     }
     OhrtAboutRow *first = OhrtAboutPlain(label, value, about);
+    // The line changes as a reading goes on; it stays the same row.
+    first.key = @"unfollowed status";
     if (mayAsk) {
         first.label = [label stringByAppendingString:@", tap to check"];
         first.action = ^{
@@ -716,8 +732,11 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
         if (rows.count > 10) break;
         if (![event isKindOfClass:[NSDictionary class]] || ![event[@"username"] isKindOfClass:[NSString class]]) continue;
         NSString *name = [event[@"username"] length] ? [@"@" stringByAppendingString:event[@"username"]] : [@"@id " stringByAppendingString:[event[@"pk"] description]];
-        [rows addObject:OhrtAboutPlain(name, on(event[@"missed"]),
-                                       [NSString stringWithFormat:@"In your followers on %@, gone from them by %@, and still gone at the reading after.\n\n%@", on(event[@"seen"]), on(event[@"missed"]), how])];
+        OhrtAboutRow *row = OhrtAboutPlain(name, on(event[@"missed"]),
+                                           [NSString stringWithFormat:@"In your followers on %@, gone from them by %@, and still gone at the reading after.\n\n%@", on(event[@"seen"]), on(event[@"missed"]), how]);
+        // The same account can be in the bestie box, or here twice.
+        row.key = [NSString stringWithFormat:@"unfollowed %@ %@", event[@"pk"], event[@"missed"]];
+        [rows addObject:row];
     }
     NSString *note = nil;
     if (state[@"readAt"]) {
@@ -1141,12 +1160,11 @@ static NSString *OhrtAboutBestieMeaning(NSUInteger scored) {
 // The page under it still scrolls, another row swaps it, and a tap on it,
 // on its own row or on nothing closes it.
 - (void)explain:(OhrtAboutRow *)row {
-    BOOL same = !row || [row.label isEqualToString:self.page.selected];
+    BOOL same = !row || [[row identity] isEqualToString:self.page.selected];
     [self closePanel];
-    if (row.action) {
-        row.action();
-        return;
-    }
+    // A row that does something does it on the second tap, with what it
+    // means already shown, so that one stray tap costs nothing.
+    if (same && row.action) row.action();
     if (same) return;
 
     UILabel *head = [UILabel new];
@@ -1194,10 +1212,10 @@ static NSString *OhrtAboutBestieMeaning(NSUInteger scored) {
         [card.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-(self.bottomRoom + 8)],
     ]];
     self.panel = card;
-    self.page.selected = row.label;
+    self.page.selected = [row identity];
     [self.view layoutIfNeeded];
     // The row stays in sight above the box.
-    CGRect area = [self.page areaOfRowLabelled:row.label];
+    CGRect area = [self.page areaOfRowLabelled:[row identity]];
     if (!CGRectIsEmpty(area)) [self.scroll scrollRectToVisible:CGRectInset([self.page convertRect:area toView:self.scroll], 0, -8) animated:YES];
 }
 

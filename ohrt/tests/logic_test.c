@@ -1,5 +1,6 @@
 // Checks the decisions in ohrt/src/OhrtLogic.h.
 //   cc -o /tmp/logic_test ohrt/tests/logic_test.c -lm && /tmp/logic_test
+#include <stdlib.h>
 #include <string.h>
 
 #include "../src/OhrtLogic.h"
@@ -333,22 +334,31 @@ static void guard(void) {
 }
 
 static void unfollowers(void) {
-    CHECK("a first reading close to the count is used", !OhrtFollowersShort(2480, 2498, 0, 0));
-    CHECK("a first reading far under the count is short", OhrtFollowersShort(1200, 2498, 0, 0));
-    CHECK("the same gap as last time is not short", !OhrtFollowersShort(2478, 2496, 2480, 2498));
-    CHECK("a few more behind the count is let through", !OhrtFollowersShort(2470, 2498, 2480, 2498));
-    CHECK("a page's worth behind the count is short", OhrtFollowersShort(2440, 2498, 2480, 2498));
-    CHECK("a list ahead of the count is not short", !OhrtFollowersShort(2500, 2498, 2480, 2498));
-    CHECK("an unknown count says nothing", !OhrtFollowersShort(10, 0, 2480, 2498));
-    CHECK("a small account losing three is not short", !OhrtFollowersShort(37, 40, 40, 40));
-    CHECK("a small account losing most is short", OhrtFollowersShort(12, 40, 40, 40));
-    CHECK("a list that used to run ahead is held to the count", !OhrtFollowersShort(2490, 2498, 2500, 2498));
+    CHECK("a first reading close to the count is used", !OhrtFollowersShort(2480, 2498, 0, -1));
+    CHECK("a first reading far under the count is short", OhrtFollowersShort(1200, 2498, 0, -1));
+    CHECK("the same gap as last time is not short", !OhrtFollowersShort(2478, 2496, 2480, 18));
+    CHECK("a few more behind the count is let through", !OhrtFollowersShort(2470, 2498, 2480, 18));
+    CHECK("a page's worth behind the count is short", OhrtFollowersShort(2440, 2498, 2480, 18));
+    CHECK("a list ahead of the count is not short", !OhrtFollowersShort(2500, 2498, 2480, 18));
+    CHECK("a small account losing three is not short", !OhrtFollowersShort(37, 40, 40, 0));
+    CHECK("a small account losing most is short", OhrtFollowersShort(12, 40, 40, 0));
+    CHECK("no gap known yet falls back to the loose rule", !OhrtFollowersShort(2300, 2498, 2480, -1) && OhrtFollowersShort(2000, 2498, 2480, -1));
+    CHECK("an empty list where there was one is short", OhrtFollowersShort(0, 2498, 2480, 18) && OhrtFollowersShort(0, 0, 2480, 18));
+    CHECK("with no count, a list about as long as the last is used", !OhrtFollowersShort(2470, 0, 2480, 18));
+    CHECK("with no count, a list well under the last is short", OhrtFollowersShort(1240, 0, 2480, 18) && OhrtFollowersShort(2450, 0, 2480, -1));
+    CHECK("with no count and no list before, nothing can be said", !OhrtFollowersShort(10, 0, 0, -1));
+    // A list cut a little shorter each time, against a count that stays put.
+    CHECK("the first cut is within the slack", !OhrtFollowersShort(2456, 2498, 2480, 18));
+    CHECK("the gap it is held to does not grow, so the second cut is short", OhrtFollowersShort(2432, 2498, 2456, 18));
 
     CHECK("three missing is believable", !OhrtTooManyMissing(3, 2480));
     CHECK("twenty missing is still believable", !OhrtTooManyMissing(20, 2480));
     CHECK("a hundred missing of 2,480 is doubted", !OhrtTooManyMissing(99, 2480) && OhrtTooManyMissing(100, 2480));
     CHECK("thirty missing of 300 is doubted", OhrtTooManyMissing(30, 300));
     CHECK("nobody missing is fine", !OhrtTooManyMissing(0, 0));
+    CHECK("seven of eight missing is doubted", OhrtTooManyMissing(7, 8));
+    CHECK("three of eight missing is believable", !OhrtTooManyMissing(3, 8));
+    CHECK("four of forty missing is believable", !OhrtTooManyMissing(4, 40));
 
     double hour = 3600;
     CHECK("missing once is not settled", !OhrtMissingIsSettled(1, 1000, 1000 + 48 * hour, 6 * hour));
@@ -364,28 +374,28 @@ static void unfollowers(void) {
     size_t absentCount = 0, settledCount = 0;
     double d = 24 * hour;
 
-    size_t missing = OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    size_t missing = OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
     CHECK("one account is newly missing", missing == 1 && absentCount == 1 && absent[0].account == 30);
     CHECK("missing from one reading names nobody", settledCount == 0);
     CHECK("it is remembered when it was last there", absent[0].lastSeen == 1 * d && absent[0].firstMissed == 2 * d && absent[0].needed == 2);
 
-    missing = OhrtFollowersCompare(without30, 4, with60, 5, 2 * d, 3 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    missing = OhrtFollowersCompare(without30, 4, with60, 5, 2 * d, 3 * d, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
     CHECK("a second reading without it settles it", settledCount == 1 && settled[0].account == 30 && absentCount == 0);
     CHECK("a new follower is nobody missing", missing == 0);
     CHECK("it is dated from when it was first missed", settled[0].firstMissed == 2 * d && settled[0].lastSeen == 1 * d);
 
     // A list that left someone out once.
     absentCount = 0;
-    OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
-    OhrtFollowersCompare(without30, 4, first, 5, 2 * d, 3 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
+    OhrtFollowersCompare(without30, 4, first, 5, 2 * d, 3 * d, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
     CHECK("an account that is back is let go and never named", absentCount == 0 && settledCount == 0);
 
     // Two readings close together.
     absentCount = 0;
-    OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
-    OhrtFollowersCompare(without30, 4, without30, 4, 2 * d, 2 * d + hour, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
+    OhrtFollowersCompare(without30, 4, without30, 4, 2 * d, 2 * d + hour, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
     CHECK("a second reading an hour later does not settle it", settledCount == 0 && absentCount == 1 && absent[0].misses == 2);
-    OhrtFollowersCompare(without30, 4, without30, 4, 2 * d + hour, 3 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    OhrtFollowersCompare(without30, 4, without30, 4, 2 * d + hour, 3 * d, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
     CHECK("a later one does", settledCount == 1 && absentCount == 0);
 
     // Many missing at once: the reading is doubted.
@@ -394,24 +404,52 @@ static void unfollowers(void) {
     for (int index = 0; index < 30; index++) thinned[index] = 100 + index;
     OhrtAbsent many[64], gone[64];
     size_t manyCount = 0, goneCount = 0;
-    missing = OhrtFollowersCompare(big, 60, thinned, 30, 1 * d, 2 * d, 6 * hour, many, &manyCount, 64, gone, &goneCount, 64);
+    missing = OhrtFollowersCompare(big, 60, thinned, 30, 1 * d, 2 * d, 6 * hour, 0, many, &manyCount, 64, gone, &goneCount, 64);
     CHECK("thirty of sixty missing at once need a third reading", missing == 30 && manyCount == 30 && many[0].needed == 3);
-    OhrtFollowersCompare(thinned, 30, thinned, 30, 2 * d, 3 * d, 6 * hour, many, &manyCount, 64, gone, &goneCount, 64);
+    OhrtFollowersCompare(thinned, 30, thinned, 30, 2 * d, 3 * d, 6 * hour, 0, many, &manyCount, 64, gone, &goneCount, 64);
     CHECK("the second reading does not settle them", goneCount == 0 && manyCount == 30);
-    OhrtFollowersCompare(thinned, 30, thinned, 30, 3 * d, 4 * d, 6 * hour, many, &manyCount, 64, gone, &goneCount, 64);
+    OhrtFollowersCompare(thinned, 30, thinned, 30, 3 * d, 4 * d, 6 * hour, 0, many, &manyCount, 64, gone, &goneCount, 64);
     CHECK("the third does", goneCount == 30 && manyCount == 0);
+
+    // An account that needs three readings and is back at the third.
+    OhrtAbsent slow[4] = {{30, 2 * d, 1 * d, 2, 3}};
+    size_t slowCount = 1;
+    OhrtFollowersCompare(without30, 4, first, 5, 3 * d, 4 * d, 6 * hour, 0, slow, &slowCount, 4, settled, &settledCount, 16);
+    CHECK("one that needs three and comes back at the third is let go", slowCount == 0 && settledCount == 0);
+
+    // Missing, with the list fallen behind the count by as many.
+    absentCount = 0;
+    OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, 1, absent, &absentCount, 16, settled, &settledCount, 16);
+    CHECK("missing while the count stayed put needs a third reading", absentCount == 1 && absent[0].needed == 3);
+    absentCount = 0;
+    unsigned long long two_gone[] = {10, 20, 50};
+    OhrtFollowersCompare(first, 5, two_gone, 3, 1 * d, 2 * d, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
+    CHECK("missing while the count fell with them needs two", absentCount == 2 && absent[0].needed == 2 && absent[1].needed == 2);
+
+    // One settling, one coming back and one newly missing, all at once.
+    OhrtAbsent mixed[8] = {{30, 1 * d, 0.5 * d, 1, 2}, {40, 1 * d, 0.5 * d, 1, 2}};
+    size_t mixedCount = 2;
+    unsigned long long was[] = {10, 20, 50}, is[] = {10, 40, 50};
+    missing = OhrtFollowersCompare(was, 3, is, 3, 1 * d, 2 * d, 6 * hour, 0, mixed, &mixedCount, 8, settled, &settledCount, 16);
+    CHECK("one settles, one is back, one is new", settledCount == 1 && settled[0].account == 30 && mixedCount == 1 && mixed[0].account == 20 && mixed[0].misses == 1 && missing == 1);
+
+    // A clock set back between readings.
+    OhrtAbsent later[2] = {{30, 5 * d, 4 * d, 1, 2}};
+    size_t laterCount = 1;
+    OhrtFollowersCompare(without30, 4, without30, 4, 5 * d, 3 * d, 6 * hour, 0, later, &laterCount, 2, settled, &settledCount, 16);
+    CHECK("a reading dated before the first miss does not settle it", settledCount == 0 && laterCount == 1);
 
     // The same reading put in twice changes nothing new.
     absentCount = 0;
-    OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
-    missing = OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
+    missing = OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, 0, absent, &absentCount, 16, settled, &settledCount, 16);
     CHECK("an account already waiting is not added twice", absentCount == 1 && settledCount == 0);
 
     // No room left to wait in.
     OhrtAbsent tight[1];
     size_t tightCount = 0;
     unsigned long long two[] = {10, 20};
-    OhrtFollowersCompare(first, 5, two, 2, 1 * d, 2 * d, 6 * hour, tight, &tightCount, 1, settled, &settledCount, 16);
+    OhrtFollowersCompare(first, 5, two, 2, 1 * d, 2 * d, 6 * hour, 0, tight, &tightCount, 1, settled, &settledCount, 16);
     CHECK("more missing than there is room for does not overrun", tightCount == 1);
 
     CHECK("an id is found in a sorted list", OhrtAccountIn(first, 5, 10) && OhrtAccountIn(first, 5, 50) && OhrtAccountIn(first, 5, 30));
@@ -426,6 +464,215 @@ static void unfollowers(void) {
     CHECK("a week on is due anyway", OhrtFollowersDue(now, now - 7 * day, 2498, 2498, 0, 20 * hour, 7 * day));
     CHECK("an unknown count does not make it due", !OhrtFollowersDue(now, now - day, 2498, 0, 0, 20 * hour, 7 * day));
     CHECK("a clock set back is not due", !OhrtFollowersDue(now, now + day, 2498, 2400, 1, 20 * hour, 7 * day));
+    CHECK("no count from last time does not make it due", !OhrtFollowersDue(now, now - day, 0, 2498, 0, 20 * hour, 7 * day));
+}
+
+// Months of followers coming and going, read once a day through the same
+// steps OhrtUnfollowed.m takes, with lists that come back wrong in the ways
+// Instagram's are known to. What is checked is what matters: nobody who
+// still follows stays named, and everybody who left gets named.
+#define SIM_ROOM 2048
+
+typedef struct {
+    unsigned long long ids[SIM_ROOM];
+    size_t count;
+} SimSet;
+
+static unsigned simSeed;
+
+static unsigned sim_random(unsigned below) {
+    simSeed = simSeed * 1664525u + 1013904223u;
+    return below ? (simSeed >> 8) % below : 0;
+}
+
+static void sim_add(SimSet *set, unsigned long long id) {
+    if (set->count >= SIM_ROOM || OhrtAccountIn(set->ids, set->count, id)) return;
+    size_t at = set->count++;
+    while (at > 0 && set->ids[at - 1] > id) {
+        set->ids[at] = set->ids[at - 1];
+        at--;
+    }
+    set->ids[at] = id;
+}
+
+static void sim_remove(SimSet *set, unsigned long long id) {
+    size_t kept = 0;
+    for (size_t index = 0; index < set->count; index++) {
+        if (set->ids[index] != id) set->ids[kept++] = set->ids[index];
+    }
+    set->count = kept;
+}
+
+typedef struct {
+    SimSet snapshot, events;
+    int has;
+    OhrtAbsent absent[SIM_ROOM];
+    size_t absentCount;
+    double readAt;
+    long gap;
+    int shortRuns;
+    long shortListed;
+} SimEngine;
+
+// OhrtUnfollowedTake, step for step. Returns how many were named, and
+// whether the reading was used.
+static size_t sim_take(SimEngine *engine, const SimSet *list, long expected, double now, unsigned long long *named, int *used) {
+    static OhrtAbsent settled[SIM_ROOM];
+    long listed = (long)list->count, before = engine->has ? (long)engine->snapshot.count : 0;
+    OhrtReadingPlan plan = OhrtPlanReading(listed, expected, before, engine->has ? engine->gap : -1, engine->shortRuns, engine->shortListed);
+    engine->shortRuns = plan.shortRuns;
+    engine->shortListed = plan.shortListed;
+    *used = plan.use;
+    if (!plan.use) return 0;
+    size_t missing = 0, settledCount = 0;
+    if (before > 0) {
+        missing = OhrtFollowersCompare(engine->snapshot.ids, engine->snapshot.count, list->ids, list->count, engine->readAt, now, 6 * 3600, plan.growth, engine->absent,
+                                       &engine->absentCount, SIM_ROOM, settled, &settledCount, SIM_ROOM);
+        for (size_t index = 0; index < settledCount; index++) {
+            named[index] = settled[index].account;
+            sim_add(&engine->events, settled[index].account);
+        }
+    }
+    for (size_t index = 0; index < list->count; index++) sim_remove(&engine->events, list->ids[index]);
+    engine->snapshot = *list;
+    engine->has = 1;
+    engine->readAt = now;
+    engine->gap = OhrtGapKept(plan.gapBefore, OhrtFollowersGap(listed, expected), missing);
+    return settledCount;
+}
+
+typedef enum {
+    SimClean,          // every list whole, the count fresh
+    SimStaleCount,     // lists whole, the count only refreshed every 5 days
+    SimNoCount,        // lists whole, no count to be had
+    SimBigCut,         // 3 days in 10 the list loses its last 45 (of about 300)
+    SimSmallCut,       // 3 days in 10 the list loses its last 12
+    SimDrops,          // every day each follower has 1 chance in 200 of being left out
+    SimCapped,         // the list is only ever its first 50
+    SimTiny,           // five followers, lists whole
+} SimMode;
+
+typedef struct {
+    long named, wrong, standingWrong, unnamed, usedReadings, namedTooSoon, overlap;
+} SimTally;
+
+static void sim_run(SimMode mode, unsigned seed, SimTally *tally) {
+    static SimEngine engine;
+    static SimSet truth, list;
+    static int absentRuns[SIM_ROOM * 4];
+    static int leftOn[SIM_ROOM * 4];
+    // The last day each account was in a list that was used.
+    static int seenOn[SIM_ROOM * 4];
+    memset(seenOn, 0, sizeof(seenOn));
+    memset(&engine, 0, sizeof(engine));
+    memset(&truth, 0, sizeof(truth));
+    memset(absentRuns, 0, sizeof(absentRuns));
+    memset(leftOn, 0, sizeof(leftOn));
+    simSeed = seed * 2654435761u + 12345u;
+    unsigned long long next = 1;
+    long start = mode == SimTiny ? 5 : 300, ghosts = mode == SimTiny ? 0 : 7, shownCount = 0;
+    for (long index = 0; index < start; index++) sim_add(&truth, next++);
+    const int days = 120;
+    for (int day = 1; day <= days; day++) {
+        // People leave, come, and now and then come back.
+        unsigned leaving = sim_random(10) == 0 ? 0 : sim_random(3);
+        if (mode != SimTiny && sim_random(60) == 0) leaving = (unsigned)truth.count / 8;
+        if (mode == SimTiny) leaving = sim_random(6) == 0;
+        for (unsigned index = 0; index < leaving && truth.count > 2; index++) {
+            unsigned long long id = truth.ids[sim_random((unsigned)truth.count)];
+            sim_remove(&truth, id);
+            leftOn[id] = day;
+        }
+        unsigned coming = mode == SimTiny ? sim_random(5) == 0 : sim_random(4);
+        for (unsigned index = 0; index < coming && next < SIM_ROOM * 4 - 1; index++) sim_add(&truth, next++);
+        if (sim_random(15) == 0 && next > 20) {
+            unsigned long long id = 1 + sim_random((unsigned)next - 1);
+            if (leftOn[id]) {
+                sim_add(&truth, id);
+                leftOn[id] = 0;
+            }
+        }
+
+        // What Instagram hands over.
+        list = truth;
+        int whole = 1;
+        if ((mode == SimBigCut || mode == SimSmallCut) && sim_random(10) < 3) {
+            size_t cut = mode == SimBigCut ? 45 : 12;
+            list.count = list.count > cut ? list.count - cut : 0;
+            whole = 0;
+        } else if (mode == SimDrops) {
+            for (size_t index = 0; index < truth.count; index++) {
+                if (sim_random(200) == 0) {
+                    sim_remove(&list, truth.ids[index]);
+                    whole = 0;
+                }
+            }
+        } else if (mode == SimCapped) {
+            list.count = list.count > 50 ? 50 : list.count;
+            whole = 0;
+        }
+        long count = (long)truth.count + ghosts;
+        if (mode == SimStaleCount) {
+            if (day % 5 == 1) shownCount = count;
+            count = shownCount;
+        } else if (mode == SimNoCount) {
+            count = 0;
+        }
+
+        static unsigned long long named[SIM_ROOM];
+        int used = 0;
+        size_t settled = sim_take(&engine, &list, count, day * 86400.0, named, &used);
+        if (!used) continue;
+        tally->usedReadings++;
+        // How many used readings in a row each account has been missing from.
+        for (unsigned long long id = 1; id < next; id++) {
+            int listedNow = OhrtAccountIn(list.ids, list.count, id);
+            absentRuns[id] = listedNow ? 0 : absentRuns[id] + 1;
+            if (listedNow) seenOn[id] = day;
+        }
+        for (size_t index = 0; index < settled; index++) {
+            tally->named++;
+            if (absentRuns[named[index]] < 2) tally->namedTooSoon++;
+            if (OhrtAccountIn(truth.ids, truth.count, named[index])) tally->wrong++;
+        }
+        // Nobody in the list just used is left named or waiting.
+        for (size_t index = 0; index < engine.events.count; index++) tally->overlap += OhrtAccountIn(list.ids, list.count, engine.events.ids[index]);
+        for (size_t index = 0; index < engine.absentCount; index++) tally->overlap += OhrtAccountIn(list.ids, list.count, engine.absent[index].account);
+        // After a whole list, nobody who still follows is named.
+        if (whole) {
+            for (size_t index = 0; index < engine.events.count; index++) tally->standingWrong += OhrtAccountIn(truth.ids, truth.count, engine.events.ids[index]);
+        }
+    }
+    // Everyone who left a good while ago and stayed away has been named.
+    for (unsigned long long id = 1; id < next; id++) {
+        // (Not those who came and went between two readings that were used:
+        // they were never seen.)
+        if (leftOn[id] && seenOn[id] && leftOn[id] <= days - 25 && !OhrtAccountIn(engine.events.ids, engine.events.count, id)) tally->unnamed++;
+    }
+}
+
+static void unfollowers_simulated(void) {
+    const char *names[] = {"clean", "stale count", "no count", "big cuts", "small cuts", "drops", "capped", "tiny"};
+    for (int mode = SimClean; mode <= SimTiny; mode++) {
+        SimTally tally = {0, 0, 0, 0, 0, 0, 0};
+        for (unsigned seed = 1; seed <= 60; seed++) sim_run((SimMode)mode, seed, &tally);
+        if (getenv("OHRT_SIM_SHOW")) {
+            printf("  %-12s used %ld readings, named %ld, wrong %ld, wrong after a whole list %ld, never named %ld\n", names[mode], tally.usedReadings, tally.named, tally.wrong,
+                   tally.standingWrong, tally.unnamed);
+        }
+        CHECK("nobody is named before missing two used readings", tally.namedTooSoon == 0);
+        CHECK("nobody in a list that was used stays named or waiting", tally.overlap == 0);
+        CHECK("nobody who still follows is named once a whole list is in", tally.standingWrong == 0);
+        if (mode == SimClean || mode == SimStaleCount || mode == SimNoCount || mode == SimBigCut || mode == SimTiny) {
+            CHECK("with whole lists, or cuts too big to pass, nobody who follows is ever named", tally.wrong == 0);
+        }
+        if (mode == SimCapped) {
+            CHECK("a capped list is never used and names nobody", tally.usedReadings == 0 && tally.named == 0);
+        } else {
+            CHECK("everyone who left and stayed away is named", tally.unnamed == 0);
+            CHECK("readings are used", tally.usedReadings > 60 * 30);
+        }
+    }
 }
 
 int main(void) {
@@ -433,6 +680,7 @@ int main(void) {
     wall();
     follow_back();
     unfollowers();
+    unfollowers_simulated();
     guard();
     if (failures) {
         printf("%d failed\n", failures);
