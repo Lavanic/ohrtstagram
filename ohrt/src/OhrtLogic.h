@@ -245,6 +245,114 @@ static inline double OhrtNextCheckAt(double now, double checkedAt, double starte
     return at > now ? at : 0;
 }
 
+// Unfollowers
+//
+// Who stopped following you is worked out by holding one reading of your
+// followers list against the last. A list can come back with people left
+// out, and anyone left out would be named as having unfollowed, so a
+// reading is only used when it holds up, and a missing account is only
+// named once it is settled.
+
+// Whether a followers list that was read to its end still came back short.
+// Instagram's own count runs a little ahead of what the list holds
+// (accounts it counts and does not list), by about the same amount from one
+// reading to the next. The first reading is held to the loose rule above;
+// later ones may fall behind the count by 1 in 100, or 10, more than the
+// last one did.
+static inline int OhrtFollowersShort(long listed, long expected, long listedBefore, long expectedBefore) {
+    if (expected <= 0) return 0;
+    if (listedBefore <= 0 || expectedBefore <= 0) return OhrtListLooksShort(listed, expected);
+    long gapBefore = expectedBefore - listedBefore, gap = expected - listed;
+    if (gapBefore < 0) gapBefore = 0;
+    long slack = expected / 100 > 10 ? expected / 100 : 10;
+    return gap > gapBefore + slack;
+}
+
+// Whether so many are missing at once that the reading is doubted, not the
+// people: more than 1 in 25 of the last list, or 20.
+static inline int OhrtTooManyMissing(long missing, long listedBefore) {
+    long most = listedBefore / 25 > 20 ? listedBefore / 25 : 20;
+    return missing > most;
+}
+
+// Whether an account missing from the list is settled as gone from it: it
+// was missing from two whole readings at least `apart` seconds apart. One
+// reading alone is not enough, and an account that turns up again in
+// between starts over.
+static inline int OhrtMissingIsSettled(int misses, double firstMissedAt, double now, double apart) {
+    return misses >= 2 && firstMissedAt > 0 && now - firstMissedAt >= apart;
+}
+
+// An account that was in the last list and is missing from this one, kept
+// until it is settled or turns up again.
+typedef struct {
+    unsigned long long account;
+    double firstMissed;  // the reading it was first missing from
+    double lastSeen;     // the reading it was last in
+    int misses;          // whole readings it has been missing from
+    int needed;          // how many it takes to settle it
+} OhrtAbsent;
+
+static inline int OhrtAccountIn(const unsigned long long *sorted, size_t count, unsigned long long account) {
+    size_t low = 0, high = count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (sorted[middle] == account) return 1;
+        if (sorted[middle] < account) low = middle + 1;
+        else high = middle;
+    }
+    return 0;
+}
+
+// Holds a whole reading of the followers list against the last one. Both
+// are account ids in rising order. `absent` holds the accounts waiting to
+// be settled and is brought up to date in place: one that is back in the
+// list is let go, one still missing is counted again, and one newly
+// missing is added. Those now settled are moved to `settled`. When more go
+// missing in one reading than is believable, they need a third reading.
+// Returns how many were newly missing.
+static inline size_t OhrtFollowersCompare(const unsigned long long *before, size_t beforeCount, const unsigned long long *now, size_t nowCount,
+                                          double readBefore, double readNow, double apart, OhrtAbsent *absent, size_t *absentCount,
+                                          size_t absentRoom, OhrtAbsent *settled, size_t *settledCount, size_t settledRoom) {
+    size_t kept = 0;
+    *settledCount = 0;
+    for (size_t index = 0; index < *absentCount; index++) {
+        OhrtAbsent one = absent[index];
+        if (OhrtAccountIn(now, nowCount, one.account)) continue;
+        one.misses++;
+        if (one.misses >= one.needed && OhrtMissingIsSettled(one.misses, one.firstMissed, readNow, apart)) {
+            if (*settledCount < settledRoom) settled[(*settledCount)++] = one;
+            continue;
+        }
+        absent[kept++] = one;
+    }
+    size_t missing = 0;
+    for (size_t index = 0; index < beforeCount; index++) missing += !OhrtAccountIn(now, nowCount, before[index]);
+    int needed = OhrtTooManyMissing((long)missing, (long)beforeCount) ? 3 : 2;
+    for (size_t index = 0; index < beforeCount && kept < absentRoom; index++) {
+        if (OhrtAccountIn(now, nowCount, before[index])) continue;
+        int waiting = 0;
+        for (size_t other = 0; other < kept && !waiting; other++) waiting = absent[other].account == before[index];
+        if (waiting) continue;
+        OhrtAbsent one = {before[index], readNow, readBefore, 1, needed};
+        absent[kept++] = one;
+    }
+    *absentCount = kept;
+    return missing;
+}
+
+// Whether to read the list again without being asked. Never sooner than
+// `least` after the last reading. After that: when an account is waiting
+// for its second look, when Instagram's count of your followers has moved,
+// or when the last reading is older than `most`.
+static inline int OhrtFollowersDue(double now, double readAt, long countThen, long countNow, int waiting, double least, double most) {
+    if (readAt <= 0) return 1;
+    if (now < readAt || now - readAt < least) return 0;
+    if (waiting) return 1;
+    if (countNow > 0 && countThen > 0 && countNow != countThen) return 1;
+    return now - readAt >= most;
+}
+
 // Launch guard
 //
 // Counts starts that did not settle, so that after two in a row the next one

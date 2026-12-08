@@ -49,6 +49,7 @@ static NSDictionary *OhrtSection(NSString *header, NSArray *rows, NSString *foot
         ], nil),
         OhrtSection(@"Facts", @[
             OhrtRestartSwitch(@"Facts on a profile", @"Above a profile's buttons: the account's id and kind, what changed since you last looked, and your history with it", kOhrtFactsKey),
+            OhrtSwitch(@"Who unfollowed you", @"Reads your followers about once a day and shows who left, on the calico jack tab", kOhrtUnfollowedKey),
             OhrtRestartSwitch(@"Facts on a post", @"Under a post's buttons: when it was made and posted, exact counts, and what Insta\u2060gram's AI sees in it", kOhrtPostFactsKey),
             [SCISetting staticCellWithTitle:@"Your export" subtitle:OhrtExportStatus() icon:nil],
             [SCISetting buttonCellWithTitle:@"Read in an export" subtitle:@"Unpack its zip in Files, then pick the folder" icon:nil action:^{

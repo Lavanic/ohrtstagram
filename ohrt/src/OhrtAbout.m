@@ -12,6 +12,7 @@
 #import <objc/runtime.h>
 
 #import "Ohrt.h"
+#import "OhrtLogic.h"
 
 static id OhrtAboutIvar(id object, const char *name) {
     Ivar ivar = object ? class_getInstanceVariable([object class], name) : NULL;
@@ -108,6 +109,7 @@ typedef NS_ENUM(NSInteger, OhrtAboutKind) {
     OhrtAboutKindRates,
     OhrtAboutKindRanked,
     OhrtAboutKindRaw,
+    OhrtAboutKindNames,
 };
 
 static UIColor *OhrtAboutHex(uint32_t hex) {
@@ -135,6 +137,8 @@ static NSString *OhrtAboutFit(NSString *text, NSInteger width) {
 @property (nonatomic) double part;
 // For a ranked row: its place in the list, from 1.
 @property (nonatomic) NSUInteger place;
+// Done when the row is tapped, in place of showing what it means.
+@property (nonatomic, copy) void (^action)(void);
 @end
 
 @implementation OhrtAboutRow
@@ -455,7 +459,7 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
             BOOL grid = box.kind == OhrtAboutKindGrid, second = grid && place % 2;
             NSInteger line = row + 1 + (grid ? place / 2 : place);
             CGRect area = CGRectMake([self x:grid && second ? middle : 1], [self y:line], (grid ? middle - 1 : columns - 2) * _cw, _ch);
-            if (collect && item.about.length) [_hits addObject:@[ [NSValue valueWithCGRect:area], item ]];
+            if (collect && (item.about.length || item.action)) [_hits addObject:@[ [NSValue valueWithCGRect:area], item ]];
             if (!seen) continue;
             if (self.selected && [item.label isEqualToString:self.selected]) {
                 [OhrtAboutHex(kOhrtAboutOff) setFill];
@@ -482,6 +486,11 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
                     break;
                 case OhrtAboutKindRaw:
                     [self pair:item row:line column:2 width:inner label:kOhrtAboutDim value:kOhrtAboutText bold:NO];
+                    break;
+                case OhrtAboutKindNames:
+                    // An account, or a line about the list as a whole.
+                    if ([item.label hasPrefix:@"@"]) [self pair:item row:line column:2 width:inner label:kOhrtAboutName value:kOhrtAboutText bold:NO];
+                    else [self pair:item row:line column:2 width:inner label:kOhrtAboutText value:kOhrtAboutWhite bold:YES];
                     break;
             }
         }
@@ -575,6 +584,7 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
     };
     [self.scroll addSubview:self.page];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(cameBack) name:UIApplicationWillEnterForegroundNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(listChanged) name:kOhrtUnfollowedChangedNotification object:nil];
     [self refresh];
 }
 
@@ -624,6 +634,98 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
         [self build];
     });
     OhrtLog(@"about: %lu boxes shown", (unsigned long)self.page.boxes.count);
+    // The followers are read again, if that is due, once the screen has
+    // been open a moment and not just passed through.
+    __weak OhrtAboutViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (!weakSelf.view.window) return;
+        OhrtTry(@"unfollowed", ^{
+            OhrtUnfollowedLook(NO);
+        });
+    });
+}
+
+// The followers list moved on: it is being read, or a reading has ended.
+- (void)listChanged {
+    if (!self.view.window) return;
+    OhrtTry(@"about", ^{
+        [self build];
+    });
+}
+
+// Who has stopped following, newest first, under a line saying where the
+// list stands. Tapping that line reads the followers again when it may.
+- (OhrtAboutBox *)unfollowed {
+    NSDictionary *state = OhrtUnfollowedState();
+    if (!state) return nil;
+    static NSDateFormatter *day;
+    if (!day) {
+        day = [NSDateFormatter new];
+        day.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        day.dateFormat = @"MM.dd.yy";
+    }
+    NSString * (^on)(id) = ^NSString *(id seconds) {
+        return [day stringFromDate:[NSDate dateWithTimeIntervalSince1970:[seconds doubleValue]]];
+    };
+    NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+    NSArray<NSDictionary *> *events = state[@"events"];
+    NSUInteger waiting = [state[@"waiting"] unsignedIntegerValue];
+    NSString *how = @"Insta\u2060gram never says who unfollows you. Your followers list is read about once a day and held against the last reading. An account is named here once it "
+                    @"has been missing from two readings hours apart, so a list that came back with someone left out names nobody. It can't tell someone who unfollowed you from "
+                    @"an account that was deleted, deactivated or that blocked you, or from one you removed yourself.";
+
+    NSMutableArray<OhrtAboutRow *> *rows = [NSMutableArray array];
+    NSString *label, *value = @"";
+    if (state[@"reading"]) {
+        label = @"reading your followers";
+        value = OhrtGrouped([state[@"reading"] longLongValue]);
+    } else if (!state[@"readAt"]) {
+        label = state[@"problem"] ? @"the first reading didn't finish" : @"your followers haven't been read yet";
+    } else if (events.count) {
+        label = [NSString stringWithFormat:@"%@ since %@", OhrtGrouped((long long)events.count), on(state[@"firstAt"] ?: state[@"readAt"])];
+        if (waiting) value = [NSString stringWithFormat:@"%lu to confirm", (unsigned long)waiting];
+    } else {
+        label = [NSString stringWithFormat:@"nobody since %@", on(state[@"firstAt"] ?: state[@"readAt"])];
+        if (waiting) value = [NSString stringWithFormat:@"%lu to confirm", (unsigned long)waiting];
+    }
+    NSMutableString *about = [how mutableCopy];
+    if (waiting) [about appendFormat:@"\n\n%lu missing from the last reading and not named yet. The next reading settles it.", (unsigned long)waiting];
+    if (state[@"problem"]) [about appendFormat:@"\n\n%@", state[@"problem"]];
+    BOOL mayAsk = [state[@"mayAsk"] boolValue];
+    if (!state[@"reading"] && !mayAsk) {
+        NSTimeInterval at = MAX([state[@"availableAt"] doubleValue], [state[@"readAt"] doubleValue] + 3 * 3600);
+        static NSDateFormatter *clock;
+        if (!clock) {
+            clock = [NSDateFormatter new];
+            clock.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+            clock.dateFormat = @"h:mma, MM.dd.yy";
+        }
+        if (at > now) [about appendFormat:@"\n\nReadings are spaced out so Insta\u2060gram doesn't limit your account. The next one can start at %@.", [clock stringFromDate:[NSDate dateWithTimeIntervalSince1970:at]]];
+    }
+    OhrtAboutRow *first = OhrtAboutPlain(label, value, about);
+    if (mayAsk) {
+        first.label = [label stringByAppendingString:@", tap to check"];
+        first.action = ^{
+            OhrtTry(@"unfollowed", ^{
+                OhrtUnfollowedLook(YES);
+            });
+        };
+    }
+    [rows addObject:first];
+    for (NSDictionary *event in events) {
+        if (rows.count > 10) break;
+        if (![event isKindOfClass:[NSDictionary class]] || ![event[@"username"] isKindOfClass:[NSString class]]) continue;
+        NSString *name = [event[@"username"] length] ? [@"@" stringByAppendingString:event[@"username"]] : [@"@id " stringByAppendingString:[event[@"pk"] description]];
+        [rows addObject:OhrtAboutPlain(name, on(event[@"missed"]),
+                                       [NSString stringWithFormat:@"In your followers on %@, gone from them by %@, and still gone at the reading after.\n\n%@", on(event[@"seen"]), on(event[@"missed"]), how])];
+    }
+    NSString *note = nil;
+    if (state[@"readAt"]) {
+        char ago[24];
+        OhrtAgoText(now - [state[@"readAt"] doubleValue], ago, sizeof(ago));
+        note = [NSString stringWithFormat:@"%@ followers read %s", OhrtGrouped([state[@"listed"] longLongValue]), ago];
+    }
+    return OhrtAboutBoxed(OhrtAboutKindNames, @"unfollowed you", note, rows);
 }
 
 // What each of the remaining values is, by Meta's name for it. None of this
@@ -984,6 +1086,9 @@ static NSString *OhrtAboutBestieMeaning(NSUInteger scored) {
     besties.note = besties.loading ? (self.waited < kOhrtAboutScoresWait ? @"scores loading" : @"no scores on this phone yet") : [OhrtGrouped((long long)scored) stringByAppendingString:@" accounts scored"];
     if (f || !besties.loading) [boxes addObject:besties];
 
+    OhrtAboutBox *left = [self unfollowed];
+    if (left) [boxes addObject:left];
+
     // Everything else it filled, under its own names.
     NSMutableSet<NSString *> *shown = [NSMutableSet setWithArray:@[
         @"clips_cohort", @"reels_user_cohort_segment_based_on_play_v2", @"user_predicted_age", @"gender", @"user_is_teen_model_based", @"user_l28_ig_classic_count", @"notes_inventory_bucket",
@@ -1038,6 +1143,10 @@ static NSString *OhrtAboutBestieMeaning(NSUInteger scored) {
 - (void)explain:(OhrtAboutRow *)row {
     BOOL same = !row || [row.label isEqualToString:self.page.selected];
     [self closePanel];
+    if (row.action) {
+        row.action();
+        return;
+    }
     if (same) return;
 
     UILabel *head = [UILabel new];

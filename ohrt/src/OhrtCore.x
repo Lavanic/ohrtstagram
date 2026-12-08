@@ -133,6 +133,9 @@ static void OhrtRegisterDefaults(void) {
         kOhrtLikesKey : @YES,
         kOhrtPostFactsKey : @YES,
         kOhrtAboutTabKey : @YES,
+        // Asked for. It reads the followers list about once a day, under
+        // follow back's spacing rules.
+        kOhrtUnfollowedKey : @YES,
     }];
 }
 

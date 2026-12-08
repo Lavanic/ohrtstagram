@@ -332,10 +332,107 @@ static void guard(void) {
     CHECK("a late launch notice does not unsettle", twice.stored == 0 && twice.settled);
 }
 
+static void unfollowers(void) {
+    CHECK("a first reading close to the count is used", !OhrtFollowersShort(2480, 2498, 0, 0));
+    CHECK("a first reading far under the count is short", OhrtFollowersShort(1200, 2498, 0, 0));
+    CHECK("the same gap as last time is not short", !OhrtFollowersShort(2478, 2496, 2480, 2498));
+    CHECK("a few more behind the count is let through", !OhrtFollowersShort(2470, 2498, 2480, 2498));
+    CHECK("a page's worth behind the count is short", OhrtFollowersShort(2440, 2498, 2480, 2498));
+    CHECK("a list ahead of the count is not short", !OhrtFollowersShort(2500, 2498, 2480, 2498));
+    CHECK("an unknown count says nothing", !OhrtFollowersShort(10, 0, 2480, 2498));
+    CHECK("a small account losing three is not short", !OhrtFollowersShort(37, 40, 40, 40));
+    CHECK("a small account losing most is short", OhrtFollowersShort(12, 40, 40, 40));
+    CHECK("a list that used to run ahead is held to the count", !OhrtFollowersShort(2490, 2498, 2500, 2498));
+
+    CHECK("three missing is believable", !OhrtTooManyMissing(3, 2480));
+    CHECK("twenty missing is still believable", !OhrtTooManyMissing(20, 2480));
+    CHECK("a hundred missing of 2,480 is doubted", !OhrtTooManyMissing(99, 2480) && OhrtTooManyMissing(100, 2480));
+    CHECK("thirty missing of 300 is doubted", OhrtTooManyMissing(30, 300));
+    CHECK("nobody missing is fine", !OhrtTooManyMissing(0, 0));
+
+    double hour = 3600;
+    CHECK("missing once is not settled", !OhrtMissingIsSettled(1, 1000, 1000 + 48 * hour, 6 * hour));
+    CHECK("missing twice in quick succession is not settled", !OhrtMissingIsSettled(2, 1000, 1000 + hour, 6 * hour));
+    CHECK("missing twice, hours apart, is settled", OhrtMissingIsSettled(2, 1000, 1000 + 7 * hour, 6 * hour));
+    CHECK("no first time is not settled", !OhrtMissingIsSettled(3, 0, 1000 + 7 * hour, 6 * hour));
+
+    // Readings of a small list, a day apart unless said.
+    unsigned long long first[] = {10, 20, 30, 40, 50};
+    unsigned long long without30[] = {10, 20, 40, 50};
+    unsigned long long with60[] = {10, 20, 40, 50, 60};
+    OhrtAbsent absent[16], settled[16];
+    size_t absentCount = 0, settledCount = 0;
+    double d = 24 * hour;
+
+    size_t missing = OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    CHECK("one account is newly missing", missing == 1 && absentCount == 1 && absent[0].account == 30);
+    CHECK("missing from one reading names nobody", settledCount == 0);
+    CHECK("it is remembered when it was last there", absent[0].lastSeen == 1 * d && absent[0].firstMissed == 2 * d && absent[0].needed == 2);
+
+    missing = OhrtFollowersCompare(without30, 4, with60, 5, 2 * d, 3 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    CHECK("a second reading without it settles it", settledCount == 1 && settled[0].account == 30 && absentCount == 0);
+    CHECK("a new follower is nobody missing", missing == 0);
+    CHECK("it is dated from when it was first missed", settled[0].firstMissed == 2 * d && settled[0].lastSeen == 1 * d);
+
+    // A list that left someone out once.
+    absentCount = 0;
+    OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    OhrtFollowersCompare(without30, 4, first, 5, 2 * d, 3 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    CHECK("an account that is back is let go and never named", absentCount == 0 && settledCount == 0);
+
+    // Two readings close together.
+    absentCount = 0;
+    OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    OhrtFollowersCompare(without30, 4, without30, 4, 2 * d, 2 * d + hour, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    CHECK("a second reading an hour later does not settle it", settledCount == 0 && absentCount == 1 && absent[0].misses == 2);
+    OhrtFollowersCompare(without30, 4, without30, 4, 2 * d + hour, 3 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    CHECK("a later one does", settledCount == 1 && absentCount == 0);
+
+    // Many missing at once: the reading is doubted.
+    unsigned long long big[60], thinned[30];
+    for (int index = 0; index < 60; index++) big[index] = 100 + index;
+    for (int index = 0; index < 30; index++) thinned[index] = 100 + index;
+    OhrtAbsent many[64], gone[64];
+    size_t manyCount = 0, goneCount = 0;
+    missing = OhrtFollowersCompare(big, 60, thinned, 30, 1 * d, 2 * d, 6 * hour, many, &manyCount, 64, gone, &goneCount, 64);
+    CHECK("thirty of sixty missing at once need a third reading", missing == 30 && manyCount == 30 && many[0].needed == 3);
+    OhrtFollowersCompare(thinned, 30, thinned, 30, 2 * d, 3 * d, 6 * hour, many, &manyCount, 64, gone, &goneCount, 64);
+    CHECK("the second reading does not settle them", goneCount == 0 && manyCount == 30);
+    OhrtFollowersCompare(thinned, 30, thinned, 30, 3 * d, 4 * d, 6 * hour, many, &manyCount, 64, gone, &goneCount, 64);
+    CHECK("the third does", goneCount == 30 && manyCount == 0);
+
+    // The same reading put in twice changes nothing new.
+    absentCount = 0;
+    OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    missing = OhrtFollowersCompare(first, 5, without30, 4, 1 * d, 2 * d, 6 * hour, absent, &absentCount, 16, settled, &settledCount, 16);
+    CHECK("an account already waiting is not added twice", absentCount == 1 && settledCount == 0);
+
+    // No room left to wait in.
+    OhrtAbsent tight[1];
+    size_t tightCount = 0;
+    unsigned long long two[] = {10, 20};
+    OhrtFollowersCompare(first, 5, two, 2, 1 * d, 2 * d, 6 * hour, tight, &tightCount, 1, settled, &settledCount, 16);
+    CHECK("more missing than there is room for does not overrun", tightCount == 1);
+
+    CHECK("an id is found in a sorted list", OhrtAccountIn(first, 5, 10) && OhrtAccountIn(first, 5, 50) && OhrtAccountIn(first, 5, 30));
+    CHECK("an id not in it is not", !OhrtAccountIn(first, 5, 35) && !OhrtAccountIn(first, 0, 10));
+
+    double day = 24 * hour, now = 100 * day;
+    CHECK("never read is due", OhrtFollowersDue(now, 0, 0, 2498, 0, 20 * hour, 7 * day));
+    CHECK("read an hour ago is not due, whatever moved", !OhrtFollowersDue(now, now - hour, 2498, 2490, 1, 20 * hour, 7 * day));
+    CHECK("a day on with the count moved is due", OhrtFollowersDue(now, now - day, 2498, 2497, 0, 20 * hour, 7 * day));
+    CHECK("a day on with the count the same is not due", !OhrtFollowersDue(now, now - day, 2498, 2498, 0, 20 * hour, 7 * day));
+    CHECK("a day on with someone waiting is due", OhrtFollowersDue(now, now - day, 2498, 2498, 1, 20 * hour, 7 * day));
+    CHECK("a week on is due anyway", OhrtFollowersDue(now, now - 7 * day, 2498, 2498, 0, 20 * hour, 7 * day));
+    CHECK("an unknown count does not make it due", !OhrtFollowersDue(now, now - day, 2498, 0, 0, 20 * hour, 7 * day));
+    CHECK("a clock set back is not due", !OhrtFollowersDue(now, now + day, 2498, 2400, 1, 20 * hour, 7 * day));
+}
+
 int main(void) {
     time_budget();
     wall();
     follow_back();
+    unfollowers();
     guard();
     if (failures) {
         printf("%d failed\n", failures);

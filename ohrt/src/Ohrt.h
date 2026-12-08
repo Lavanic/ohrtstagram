@@ -76,6 +76,25 @@ FOUNDATION_EXPORT void OhrtProbeSession(void);
 FOUNDATION_EXPORT void OhrtProbeMedia(id media);
 FOUNDATION_EXPORT void OhrtProbeThread(id metadata);
 FOUNDATION_EXPORT void OhrtProbeUser(id user, BOOL mine);
+// Who stopped following you (OhrtUnfollowed.m). `OhrtUnfollowedLook` reads
+// the followers if a reading is due, or if `asked` and one is allowed;
+// `OhrtUnfollowedTake` is handed a list that was read to its end;
+// `OhrtUnfollowedState` is what the calico jack tab shows: "events" (pk,
+// username, seen, missed, settled), "waiting", "readAt", "firstAt",
+// "listed", "reading" while one is being read, "problem", "availableAt",
+// "mayAsk". Main thread. kOhrtUnfollowedChangedNotification is posted when
+// any of it changes.
+FOUNDATION_EXPORT NSString *const kOhrtUnfollowedKey;
+FOUNDATION_EXPORT NSString *const kOhrtUnfollowedChangedNotification;
+FOUNDATION_EXPORT void OhrtUnfollowedLook(BOOL asked);
+FOUNDATION_EXPORT void OhrtUnfollowedTake(NSString *account, NSDictionary<NSString *, NSString *> *followers, long expected);
+FOUNDATION_EXPORT NSDictionary *OhrtUnfollowedState(void);
+// Reading the followers alone with follow back's reader and rules
+// (OhrtFollowBack.m). `done` gets nil for a list not read to its end.
+FOUNDATION_EXPORT BOOL OhrtFollowersRead(void (^progress)(NSUInteger read), void (^done)(NSDictionary<NSString *, NSString *> *followers, NSString *problem));
+FOUNDATION_EXPORT NSTimeInterval OhrtFollowersReadAvailableAt(void);
+FOUNDATION_EXPORT BOOL OhrtFollowersBusy(void);
+
 // Lets a sideloaded copy make its device key pairs (OhrtSideloadKeys.m).
 FOUNDATION_EXPORT void OhrtInstallSideloadKeys(void);
 FOUNDATION_EXPORT void OhrtProbeRecipient(id entity);

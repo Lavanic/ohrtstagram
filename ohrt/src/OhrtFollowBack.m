@@ -291,6 +291,8 @@ typedef NS_ENUM(NSInteger, OhrtCheckState) {
     OhrtCheckFollowers,
     OhrtCheckResting,
     OhrtCheckFollowing,
+    // The followers alone, for who unfollowed you (OhrtUnfollowed.m).
+    OhrtCheckFollowersOnly,
 };
 
 @interface OhrtFollowBack : NSObject
@@ -305,7 +307,21 @@ typedef NS_ENUM(NSInteger, OhrtCheckState) {
 @property (nonatomic, strong) OhrtListScan *scan;
 @property (nonatomic, strong) NSDictionary<NSString *, id> *followers;
 @property (nonatomic, copy) void (^onChange)(void);
+// For a reading of the followers alone: told how far it is, and how it
+// ended. `followers` is nil when the list was not read to its end.
+@property (nonatomic, copy) void (^onlyProgress)(NSUInteger read);
+@property (nonatomic, copy) void (^onlyDone)(NSDictionary<NSString *, NSString *> *followers, NSString *problem);
 @end
+
+// Account id to username, which is all that is kept of a list.
+static NSDictionary<NSString *, NSString *> *OhrtUsernames(NSDictionary<NSString *, id> *users) {
+    NSMutableDictionary<NSString *, NSString *> *names = [NSMutableDictionary dictionary];
+    for (NSString *account in users) {
+        NSString *username = OhrtCall(users[account], @"username");
+        names[account] = [username isKindOfClass:[NSString class]] ? username : @"";
+    }
+    return names;
+}
 
 @implementation OhrtFollowBack
 
@@ -335,6 +351,11 @@ static NSString *OhrtSessionAccount(id session) {
     if (![account isEqualToString:self.account]) {
         [self.scan cancel];
         self.scan = nil;
+        // A reading of the followers alone that this cuts off is told so.
+        void (^done)(NSDictionary *, NSString *) = self.onlyDone;
+        self.onlyDone = nil;
+        self.onlyProgress = nil;
+        if (done) done(nil, @"The account changed while your followers were being read.");
         self.followers = nil;
         self.state = OhrtCheckIdle;
         self.live = nil;
@@ -362,6 +383,7 @@ static NSString *OhrtSessionAccount(id session) {
 
 - (void)changed {
     if (self.onChange) self.onChange();
+    if (self.state == OhrtCheckFollowersOnly && self.onlyProgress) self.onlyProgress(self.scan.users.count);
 }
 
 - (void)stopWithNote:(NSString *)note {
@@ -370,7 +392,41 @@ static NSString *OhrtSessionAccount(id session) {
     self.followers = nil;
     self.state = OhrtCheckIdle;
     self.note = note;
+    void (^done)(NSDictionary *, NSString *) = self.onlyDone;
+    self.onlyDone = nil;
+    self.onlyProgress = nil;
     [self changed];
+    if (done) done(nil, note ?: @"The reading stopped.");
+}
+
+// Reads the followers alone, under the same rules as a check: one at a
+// time, spaced out, and a refusal means a long wait. NO if it cannot start
+// now.
+- (BOOL)readFollowersOnly:(void (^)(NSUInteger read))progress done:(void (^)(NSDictionary<NSString *, NSString *> *followers, NSString *problem))done {
+    if (self.state != OhrtCheckIdle || ![self load] || [self availableAt] || OhrtMissing(@"followback")) return NO;
+    self.note = nil;
+    self.state = OhrtCheckFollowersOnly;
+    OhrtLog(@"unfollowed: reading the followers");
+    __weak typeof(self) weakSelf = self;
+    [self readList:@"followers" then:^(NSDictionary *followers) {
+        OhrtFollowBack *strongSelf = weakSelf;
+        void (^finished)(NSDictionary *, NSString *) = strongSelf.onlyDone;
+        strongSelf.onlyDone = nil;
+        strongSelf.onlyProgress = nil;
+        strongSelf.scan = nil;
+        strongSelf.state = OhrtCheckIdle;
+        [[NSUserDefaults standardUserDefaults] setInteger:0 forKey:OhrtKey(@"failures", strongSelf.account)];
+        [strongSelf changed];
+        if (finished) finished(OhrtUsernames(followers), nil);
+    }];
+    // Could not start: nobody is told, since nobody was waiting yet.
+    if (self.state == OhrtCheckIdle) return NO;
+    self.onlyProgress = progress;
+    self.onlyDone = done;
+    // A reading of one list is spaced from the next like a check that was
+    // started.
+    [[NSUserDefaults standardUserDefaults] setDouble:[NSDate date].timeIntervalSince1970 forKey:OhrtKey(@"started_at", self.account)];
+    return YES;
 }
 
 - (void)start {
@@ -433,7 +489,7 @@ static NSString *OhrtSessionAccount(id session) {
         }
     };
     self.scan = scan;
-    self.state = [list isEqualToString:@"followers"] ? OhrtCheckFollowers : OhrtCheckFollowing;
+    if (self.state != OhrtCheckFollowersOnly) self.state = [list isEqualToString:@"followers"] ? OhrtCheckFollowers : OhrtCheckFollowing;
     // The same path and name Instagram's own screens use for these lists.
     NSString *path = [NSString stringWithFormat:@"/friendships/%@/%@/", self.account, list];
     NSString *identifier = [NSString stringWithFormat:@"friendships.api.views.%@", list];
@@ -494,6 +550,9 @@ static long OhrtCount(id boxed) {
         [note appendFormat:@" Insta\u2060gram counts %ld followers, so the list came back short and some accounts below may follow you after all.", expected];
     }
     OhrtLog(@"follow back: done, %lu followers, %lu following, %lu not following back", (unsigned long)self.followers.count, (unsigned long)following.count, (unsigned long)accounts.count);
+    // The followers were read to their end, so they also serve to tell who
+    // has stopped following.
+    if (sameAccount) OhrtUnfollowedTake(self.account, OhrtUsernames(self.followers), expected);
 
     self.accounts = accounts;
     self.live = live;
@@ -526,6 +585,8 @@ static long OhrtCount(id boxed) {
             return [NSString stringWithFormat:@"%lu followers read. Resting a minute before the second list.", (unsigned long)self.followers.count];
         case OhrtCheckFollowing:
             return [NSString stringWithFormat:@"Reading who you follow: %lu so far", (unsigned long)self.scan.users.count];
+        case OhrtCheckFollowersOnly:
+            return [NSString stringWithFormat:@"Reading your followers to see who unfollowed you: %lu so far. A check can start when that's done.", (unsigned long)self.scan.users.count];
         case OhrtCheckIdle:
             break;
     }
@@ -543,6 +604,20 @@ static long OhrtCount(id boxed) {
 }
 
 @end
+
+BOOL OhrtFollowersRead(void (^progress)(NSUInteger read), void (^done)(NSDictionary<NSString *, NSString *> *followers, NSString *problem)) {
+    return [[OhrtFollowBack shared] readFollowersOnly:progress done:done];
+}
+
+NSTimeInterval OhrtFollowersReadAvailableAt(void) {
+    OhrtFollowBack *check = [OhrtFollowBack shared];
+    if (![check load]) return 0;
+    return [check availableAt].timeIntervalSince1970;
+}
+
+BOOL OhrtFollowersBusy(void) {
+    return [OhrtFollowBack shared].state != OhrtCheckIdle;
+}
 
 #pragma mark - The screen
 
