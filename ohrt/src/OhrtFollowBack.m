@@ -89,6 +89,8 @@ typedef NS_ENUM(NSInteger, OhrtScanEnd) {
     OhrtScanEndWhole,
     OhrtScanEndRefused,
     OhrtScanEndInterrupted,
+    // Every request was answered, but the list stopped growing.
+    OhrtScanEndStalled,
 };
 
 // True if the error, or one it wraps, is the connection's and not the
@@ -110,6 +112,8 @@ static BOOL OhrtIsConnectionError(id error) {
 @property (nonatomic, strong) NSMutableArray *observers;
 @property (nonatomic) unsigned pages;
 @property (nonatomic) unsigned emptyPages;
+// The marker Instagram gave for the page after the last one.
+@property (nonatomic, copy) NSString *marker;
 @property (nonatomic) unsigned retries;
 @property (nonatomic) NSUInteger generation;
 // A page has been asked for and not yet answered.
@@ -213,6 +217,7 @@ static BOOL OhrtIsConnectionError(id error) {
         }
     }
     if (self.onProgress) self.onProgress(self.users.count);
+    [self logPageFrom:before listed:[results isKindOfClass:[NSArray class]] ? [(NSArray *)results count] : 0];
 
     unsigned empty = self.emptyPages;
     OhrtScanStep step = OhrtAfterPage(OhrtCallBool(self.source, @"moreAvailable"), before, self.users.count, &empty, self.pages, kOhrtMaxPages);
@@ -226,7 +231,7 @@ static BOOL OhrtIsConnectionError(id error) {
         // trusted to be whole, and half a followers list would name people
         // who do follow you.
         OhrtLog(@"follow back: a list stopped growing after %u pages", self.pages);
-        [self finish:OhrtScanEndRefused];
+        [self finish:self.pages >= kOhrtMaxPages ? OhrtScanEndRefused : OhrtScanEndStalled];
         return;
     }
     NSTimeInterval wait = kOhrtPageWait + arc4random_uniform(2000) / 1000.0;
@@ -234,6 +239,20 @@ static BOOL OhrtIsConnectionError(id error) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [weakSelf fetch];
     });
+}
+
+// What a page brought, in counts and flags only: enough to tell a list
+// that ended from one whose next page was never really asked for.
+- (void)logPageFrom:(NSUInteger)before listed:(NSUInteger)listed {
+    id marker = OhrtCall(self.source, @"maxID");
+    NSString *now = [marker isKindOfClass:[NSString class]] ? marker : nil;
+    NSString *moved = !now.length ? @"none" : [now isEqualToString:self.marker] ? @"same" : @"new";
+    self.marker = now;
+    OhrtLog(@"follow back: page %u listed %lu, %lu known (%lu new), more %d, next marker %@, total %@, status %@, limited %d, cut at %@, rank token %d",
+            self.pages, (unsigned long)listed, (unsigned long)self.users.count, (unsigned long)(self.users.count - before),
+            OhrtCallBool(self.source, @"moreAvailable"), moved, OhrtCallValue(self.source, @"totalUsersCount") ?: @"none",
+            OhrtCallValue(self.source, @"status") ?: @"none", OhrtCallBool(self.source, @"shouldLimitListOfFollowers"),
+            OhrtCallValue(self.source, @"truncateUserListAtIndex") ?: @"none", [OhrtCall(self.source, @"rankToken") isKindOfClass:[NSString class]] && [OhrtCall(self.source, @"rankToken") length] > 0);
 }
 
 // A page failed, or never came.
@@ -364,6 +383,14 @@ static NSString *OhrtSessionAccount(id session) {
         NSArray *saved = [NSArray arrayWithContentsOfFile:[self file]];
         self.accounts = [saved isKindOfClass:[NSArray class]] ? saved : nil;
     }
+    // A list that stopped growing used to count as a refusal and set a long
+    // wait. Those waits are dropped once; a real refusal sets its own again.
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    if (![defaults boolForKey:OhrtKey(@"stall_waits_dropped", account)]) {
+        [defaults setBool:YES forKey:OhrtKey(@"stall_waits_dropped", account)];
+        [defaults removeObjectForKey:OhrtKey(@"cooldown_until", account)];
+        [defaults removeObjectForKey:OhrtKey(@"failures", account)];
+    }
     return YES;
 }
 
@@ -484,6 +511,9 @@ static NSString *OhrtSessionAccount(id session) {
     scan.onDone = ^(OhrtScanEnd end) {
         if (end == OhrtScanEndRefused) {
             [weakSelf refused];
+        } else if (end == OhrtScanEndStalled) {
+            // Not held against the account: Instagram answered every time.
+            [weakSelf stopWithNote:@"The list stopped growing part way through, so nothing was saved."];
         } else if (end == OhrtScanEndInterrupted) {
             [weakSelf stopWithNote:@"The check was interrupted: the app left the screen or the connection dropped. Nothing was saved."];
         } else {
