@@ -386,8 +386,9 @@ static NSString *OhrtSessionAccount(id session) {
     // A list that stopped growing used to count as a refusal and set a long
     // wait. Those waits are dropped once; a real refusal sets its own again.
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    if (![defaults boolForKey:OhrtKey(@"stall_waits_dropped", account)]) {
-        [defaults setBool:YES forKey:OhrtKey(@"stall_waits_dropped", account)];
+    if (![defaults boolForKey:OhrtKey(@"stall_waits_dropped_2", account)]) {
+        [defaults setBool:YES forKey:OhrtKey(@"stall_waits_dropped_2", account)];
+        [defaults removeObjectForKey:OhrtKey(@"started_at", account)];
         [defaults removeObjectForKey:OhrtKey(@"cooldown_until", account)];
         [defaults removeObjectForKey:OhrtKey(@"failures", account)];
     }

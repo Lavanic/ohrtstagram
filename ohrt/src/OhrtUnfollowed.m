@@ -258,6 +258,14 @@ void OhrtUnfollowedLook(BOOL asked) {
     NSString *account = OhrtUnfollowedAccount();
     NSMutableDictionary *kept = OhrtUnfollowedLoad(account);
     if (!kept) return;
+    // The wait left by the first reading, which stalled on a fault of the
+    // reader's own, is dropped once.
+    NSString *dropped = [@"ohrt_unfollowed_stall_wait_dropped_" stringByAppendingString:account];
+    if (![[NSUserDefaults standardUserDefaults] boolForKey:dropped]) {
+        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:dropped];
+        [kept removeObjectForKey:@"brokeAt"];
+        OhrtUnfollowedSave();
+    }
     NSTimeInterval now = [NSDate date].timeIntervalSince1970, last = MAX([kept[@"readAt"] doubleValue], [kept[@"triedAt"] doubleValue]);
     NSTimeInterval broke = [kept[@"brokeAt"] doubleValue];
     if (!asked && broke > 0 && now - broke < kOhrtReadWhenAsked) return;
