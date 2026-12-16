@@ -238,15 +238,17 @@ void OhrtUnfollowedTake(NSString *account, NSDictionary<NSString *, NSString *> 
     OhrtUnfollowedChanged();
 }
 
-// The last time the list was read, tried, or cut short.
+// The last time the list was read or tried.
 static NSTimeInterval OhrtUnfollowedLast(NSDictionary *kept) {
-    return MAX(MAX([kept[@"readAt"] doubleValue], [kept[@"triedAt"] doubleValue]), [kept[@"brokeAt"] doubleValue]);
+    return MAX([kept[@"readAt"] doubleValue], [kept[@"triedAt"] doubleValue]);
 }
 
 BOOL OhrtUnfollowedMayAsk(void) {
     if (!OhrtFeature(kOhrtUnfollowedKey) || OhrtSafeLaunch() || gOhrtUnfollowedBusy || OhrtFollowersBusy()) return NO;
     NSMutableDictionary *kept = OhrtUnfollowedLoad(OhrtUnfollowedAccount());
     if (!kept || OhrtMissing(@"followback")) return NO;
+    // A reading that was cut short does not hold back one asked for by
+    // hand: the reader's own hour between starts already spaces those.
     NSTimeInterval now = [NSDate date].timeIntervalSince1970, last = OhrtUnfollowedLast(kept);
     if (last > 0 && now - last < kOhrtReadWhenAsked) return NO;
     return OhrtFollowersReadAvailableAt() <= now;
