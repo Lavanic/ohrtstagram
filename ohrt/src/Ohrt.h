@@ -98,6 +98,7 @@ FOUNDATION_EXPORT BOOL OhrtFollowersBusy(void);
 // Lets a sideloaded copy make its device key pairs (OhrtSideloadKeys.m).
 FOUNDATION_EXPORT void OhrtInstallSideloadKeys(void);
 FOUNDATION_EXPORT void OhrtProbeRecipient(id entity);
+FOUNDATION_EXPORT void OhrtProbeList(id controller, id source);
 // Makes one of upstream's switches read as off on this thread until the
 // matching End, which takes what Begin returned. The key must outlive the
 // pair: pass a literal.
