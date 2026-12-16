@@ -136,6 +136,16 @@ static BOOL OhrtIsConnectionError(id error) {
     self.source = ((OhrtListInit)objc_msgSend)([cls alloc], init, session, path, identifier);
     SEL setDelegate = NSSelectorFromString(@"setDelegate:");
     if (!self.source || ![self.source respondsToSelector:setDelegate]) return NO;
+    // What Instagram's own followers screen sets on its fetcher, read off the
+    // phone. Without these the server answers every next page with the first
+    // page again.
+    SEL setOrder = NSSelectorFromString(@"setSortingOrder:");
+    if ([self.source respondsToSelector:setOrder]) ((void (*)(id, SEL, id))objc_msgSend)(self.source, setOrder, @"default");
+    @try {
+        [self.source setValue:@{ @"enable_groups" : @"true", @"count" : @"200" } forKey:@"_additionalEndpointParameters"];
+    } @catch (NSException *exception) {
+        OhrtLog(@"follow back: the fetcher takes no extra request settings");
+    }
     ((void (*)(id, SEL, id))objc_msgSend)(self.source, setDelegate, self);
 
     __weak typeof(self) weakSelf = self;
