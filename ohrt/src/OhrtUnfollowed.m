@@ -253,24 +253,29 @@ BOOL OhrtUnfollowedMayAsk(void) {
 }
 
 void OhrtUnfollowedLook(BOOL asked) {
-    if (!OhrtFeature(kOhrtUnfollowedKey) || OhrtSafeLaunch() || gOhrtUnfollowedBusy || OhrtFollowersBusy()) return;
-    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
+    // Why a reading does not start is said once per reason, so the log can
+    // answer "why hasn't it read" without a build made to ask.
+    void (^skip)(NSString *) = ^(NSString *why) {
+        static NSString *said;
+        if (![why isEqualToString:said]) OhrtLog(@"unfollowed: not reading (%@)", why);
+        said = why;
+    };
+    if (!OhrtFeature(kOhrtUnfollowedKey)) return skip(@"switched off");
+    if (OhrtSafeLaunch()) return skip(@"safe launch");
+    if (gOhrtUnfollowedBusy || OhrtFollowersBusy()) return skip(@"a list is being read already");
+    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return skip(@"the app is not in front");
     NSString *account = OhrtUnfollowedAccount();
     NSMutableDictionary *kept = OhrtUnfollowedLoad(account);
-    if (!kept) return;
-    // The wait left by the first reading, which stalled on a fault of the
-    // reader's own, is dropped once.
-    NSString *dropped = [@"ohrt_unfollowed_stall_wait_dropped_" stringByAppendingString:account];
-    if (![[NSUserDefaults standardUserDefaults] boolForKey:dropped]) {
-        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:dropped];
-        [kept removeObjectForKey:@"brokeAt"];
-        OhrtUnfollowedSave();
-    }
+    if (!kept) return skip(account.length ? @"nothing could be loaded for the account" : @"no account");
     NSTimeInterval now = [NSDate date].timeIntervalSince1970, last = MAX([kept[@"readAt"] doubleValue], [kept[@"triedAt"] doubleValue]);
     NSTimeInterval broke = [kept[@"brokeAt"] doubleValue];
-    if (!asked && broke > 0 && now - broke < kOhrtReadWhenAsked) return;
-    if (asked ? !OhrtUnfollowedMayAsk() : !OhrtFollowersDue(now, last, [kept[@"expected"] longValue], OhrtUnfollowedCountNow(), [kept[@"waiting"] count] > 0, kOhrtReadLeast, kOhrtReadMost)) return;
-    if (OhrtFollowersReadAvailableAt() > now) return;
+    if (!asked && broke > 0 && now - broke < kOhrtReadWhenAsked) return skip([NSString stringWithFormat:@"a reading was cut short %.0f minutes ago", (now - broke) / 60]);
+    if (asked ? !OhrtUnfollowedMayAsk() : !OhrtFollowersDue(now, last, [kept[@"expected"] longValue], OhrtUnfollowedCountNow(), [kept[@"waiting"] count] > 0, kOhrtReadLeast, kOhrtReadMost)) {
+        return skip([NSString stringWithFormat:@"not due: last %.1f hours ago, count then %ld and now %ld, %lu waiting", last > 0 ? (now - last) / 3600 : -1, [kept[@"expected"] longValue],
+                                               OhrtUnfollowedCountNow(), (unsigned long)[kept[@"waiting"] count]]);
+    }
+    NSTimeInterval freeAt = OhrtFollowersReadAvailableAt();
+    if (freeAt > now) return skip([NSString stringWithFormat:@"the reader is resting for %.0f more minutes", (freeAt - now) / 60]);
 
     BOOL started = OhrtFollowersRead(^(NSUInteger read) {
         gOhrtUnfollowedReading = read;
@@ -303,7 +308,7 @@ void OhrtUnfollowedLook(BOOL asked) {
         OhrtUnfollowedSave();
         OhrtUnfollowedChanged();
     });
-    if (!started) return;
+    if (!started) return skip(@"the reader would not start");
     gOhrtUnfollowedBusy = YES;
     gOhrtUnfollowedReading = 0;
     gOhrtUnfollowedProblem = nil;

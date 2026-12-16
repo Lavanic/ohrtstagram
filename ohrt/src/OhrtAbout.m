@@ -644,7 +644,10 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
     // been open a moment and not just passed through.
     __weak OhrtAboutViewController *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (!weakSelf.view.window) return;
+        if (!weakSelf.view.window) {
+            OhrtLog(@"unfollowed: not reading (the tab was left within 3 seconds)");
+            return;
+        }
         OhrtTry(@"unfollowed", ^{
             OhrtUnfollowedLook(NO);
         });
