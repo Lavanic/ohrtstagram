@@ -12,6 +12,7 @@ says which feature to look at before trusting it.
 Needs the IPA in packages/ and its index (classdump.py build).
 """
 import os
+import re
 import sqlite3
 import sys
 
@@ -122,8 +123,6 @@ FACTS = [
      ['@"/friendships/%@/followers/"', "[... initWithUserSession:fetchPath:endpointLoggingIdentifier:]"]),
     ("follow back", "-[IGUserListNetworkDataSource initWithUserSession:fetchPath:endpointLoggingIdentifier:]",
      ['@"users"', "[... initWithUserSession:requestConfig:]"]),
-    ("follow back", "-[IGFollowListViewController _maybePaginateList]",
-     ["[... fetchData]"]),
     ("follow back", "-[IGUserListNetworkDataSource allResults]",
      ["[... filteredResults]"]),
     ("unfollow", "-[IGFollowController _performUnfollow]",
@@ -133,6 +132,49 @@ FACTS = [
     ("opening a profile", "-[IGAppDelegate application:openURL:options:]",
      ["[... application:openURL:options:]"]),
 ]
+
+
+def next_page_routine(db, images):
+    """The next page of a list is asked for by jumping to a routine with no
+    name, found by its distance from -fetchData and recognised by its first
+    instructions (OhrtNextPageRoutine in OhrtFollowBack.m). This holds the
+    numbers written there against the binary, and checks that Instagram's own
+    followers screen still jumps to the same place."""
+    source = open(os.path.join(HERE, "..", "src", "OhrtFollowBack.m")).read()
+    words = re.search(r"expected\[\] = \{([^}]*)\}", source)
+    distance = re.search(r"start \+ (0x[0-9a-f]+), expected", source)
+    if not words or not distance:
+        print("FAIL follow back: the next-page routine's numbers are not where facts_test.py looks for them in OhrtFollowBack.m")
+        return 1
+    expected = [int(word, 16) for word in re.findall(r"0x[0-9a-f]+", words.group(1))]
+    offset = int(distance.group(1), 16)
+
+    def code_of(cls, selector):
+        row = db.execute("""select m.code, m.image from methods m join classes c on c.name = m.class
+                            where (c.name = ? or c.alias = ?) and m.kind = '-' and m.sel = ? limit 1""", (cls, cls, selector)).fetchone()
+        if row and row[1] not in images:
+            images[row[1]] = calls.load(row[1])
+        return row
+
+    first = code_of("IGUserListNetworkDataSource", "fetchData")
+    if not first:
+        print(f"FAIL follow back: -[IGUserListNetworkDataSource fetchData] is not in Instagram {pinned_version()}")
+        return 1
+    code, routine = images[first[1]], first[0] + offset
+    if [code.word(routine + 4 * index) for index in range(len(expected))] != expected:
+        print(f"FAIL follow back: the code {offset:#x} past -fetchData is not the next-page routine OhrtFollowBack.m expects, so lists would stop at their first page")
+        return 1
+    screen = code_of("IGFollowListViewController", "_maybePaginateList")
+    jumps = False
+    if screen:
+        for address in range(screen[0], screen[0] + 0x400, 4):
+            word = images[screen[1]].word(address)
+            if word is not None and word & 0x7C000000 == 0x14000000 and address + calls.sign(word & 0x3FFFFFF, 26) * 4 == routine:
+                jumps = True
+    if not jumps:
+        print("FAIL follow back: Instagram's own followers screen no longer jumps to the next-page routine")
+        return 1
+    return 0
 
 
 def main():
@@ -162,6 +204,7 @@ def main():
         if missing:
             failures += 1
             print(f"FAIL {feature}: {method} no longer mentions {', '.join(missing)}")
+    failures += next_page_routine(db, images)
     if failures:
         print(f"facts: {failures} of {len(FACTS)} no longer hold on Instagram {pinned_version()}")
         return 1
