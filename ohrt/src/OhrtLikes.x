@@ -496,12 +496,6 @@ static void OhrtLikesTitle(IGFollowListViewController *list) {
         OhrtLikesTitle(self);
     });
 }
-- (void)dataSourceDidFinishLoading:(id)source {
-    %orig;
-    OhrtTry(@"probe", ^{
-        OhrtProbeList(self, source);
-    });
-}
 %end
 
 %end
