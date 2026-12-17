@@ -25,7 +25,9 @@ static const NSTimeInterval kOhrtBetweenChecks = 3 * 60 * 60;
 // lists, so the next one waits too, though not as long.
 static const NSTimeInterval kOhrtBetweenStarts = 60 * 60;
 static const NSTimeInterval kOhrtBetweenLists = 60;
-static const NSTimeInterval kOhrtPageWait = 2;
+// Between pages, plus up to a second more. Instagram's own screen asks about
+// once a second while it is scrolled.
+static const NSTimeInterval kOhrtPageWait = 1;
 // Longer than a request is given before it fails by itself, so that an
 // error the fetcher can report gets the chance to arrive first.
 static const NSTimeInterval kOhrtPageTimeout = 75;
@@ -262,7 +264,9 @@ static OhrtNextPage OhrtNextPageRoutine(void) {
         }
     }
     if (self.onProgress) self.onProgress(self.users.count);
-    [self logPageFrom:before listed:[results isKindOfClass:[NSArray class]] ? [(NSArray *)results count] : 0];
+    // The first pages, and any that brought nobody new: enough to see a list
+    // go wrong without a line for each of a hundred pages.
+    if (self.pages <= 2 || self.users.count == before) [self logPageFrom:before listed:[results isKindOfClass:[NSArray class]] ? [(NSArray *)results count] : 0];
 
     unsigned empty = self.emptyPages;
     OhrtScanStep step = OhrtAfterPage(OhrtCallBool(self.source, @"moreAvailable"), before, self.users.count, &empty, self.pages, kOhrtMaxPages);
@@ -279,7 +283,7 @@ static OhrtNextPage OhrtNextPageRoutine(void) {
         [self finish:self.pages >= kOhrtMaxPages ? OhrtScanEndRefused : OhrtScanEndStalled];
         return;
     }
-    NSTimeInterval wait = kOhrtPageWait + arc4random_uniform(2000) / 1000.0;
+    NSTimeInterval wait = kOhrtPageWait + arc4random_uniform(1000) / 1000.0;
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [weakSelf fetch];
@@ -427,15 +431,6 @@ static NSString *OhrtSessionAccount(id session) {
         self.account = account;
         NSArray *saved = [NSArray arrayWithContentsOfFile:[self file]];
         self.accounts = [saved isKindOfClass:[NSArray class]] ? saved : nil;
-    }
-    // A list that stopped growing used to count as a refusal and set a long
-    // wait. Those waits are dropped once; a real refusal sets its own again.
-    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    if (![defaults boolForKey:OhrtKey(@"stall_waits_dropped_2", account)]) {
-        [defaults setBool:YES forKey:OhrtKey(@"stall_waits_dropped_2", account)];
-        [defaults removeObjectForKey:OhrtKey(@"started_at", account)];
-        [defaults removeObjectForKey:OhrtKey(@"cooldown_until", account)];
-        [defaults removeObjectForKey:OhrtKey(@"failures", account)];
     }
     return YES;
 }
