@@ -12,6 +12,7 @@
 //
 // Unfollowing is by hand, one account at a time, through Instagram's own
 // follow controller.
+#import <mach-o/dyld.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 
@@ -103,6 +104,34 @@ static BOOL OhrtIsConnectionError(id error) {
     return NO;
 }
 
+// Instagram asks for the next page of a list with a routine that has no
+// name to call it by: its own screens jump straight to it, 0x7bc past the
+// start of -fetchData in 418.2.0, with the fetcher as the only argument.
+// -fetchData itself always asks for the first page again. The routine is
+// used only where its first instructions are exactly the ones read out of
+// that version, so another build of Instagram gets no next page instead of
+// a jump into the unknown.
+typedef void (*OhrtNextPage)(id fetcher);
+
+static OhrtNextPage OhrtNextPageRoutine(void) {
+    static OhrtNextPage routine;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        static const uint32_t expected[] = { 0xb4001460, 0xaa1e03e1, 0x9741367e, 0xaa0103fe, 0xa90e7bfd, 0x910383fd, 0xaa0003f5, 0x95215fcb, 0x950d8d70, 0xb40012d3 };
+        Class cls = NSClassFromString(@"IGUserListNetworkDataSource");
+        Method first = cls ? class_getInstanceMethod(cls, NSSelectorFromString(@"fetchData")) : NULL;
+        if (!first) return;
+        const uint8_t *start = (const uint8_t *)method_getImplementation(first);
+        // In Instagram's own code, not a hook's stand-in for it.
+        if (start < (const uint8_t *)_dyld_get_image_header(0) || memcmp(start + 0x7bc, expected, sizeof(expected)) != 0) {
+            OhrtLog(@"follow back: this Insta\u2060gram's next-page routine is not the one known, lists stop at their first page");
+            return;
+        }
+        routine = (OhrtNextPage)(start + 0x7bc);
+    });
+    return routine;
+}
+
 @interface OhrtListScan : NSObject
 // Account id to Instagram's user object, for every account read so far.
 @property (nonatomic, strong) NSMutableDictionary<NSString *, id> *users;
@@ -136,16 +165,6 @@ static BOOL OhrtIsConnectionError(id error) {
     self.source = ((OhrtListInit)objc_msgSend)([cls alloc], init, session, path, identifier);
     SEL setDelegate = NSSelectorFromString(@"setDelegate:");
     if (!self.source || ![self.source respondsToSelector:setDelegate]) return NO;
-    // What Instagram's own followers screen sets on its fetcher, read off the
-    // phone. Without these the server answers every next page with the first
-    // page again.
-    SEL setOrder = NSSelectorFromString(@"setSortingOrder:");
-    if ([self.source respondsToSelector:setOrder]) ((void (*)(id, SEL, id))objc_msgSend)(self.source, setOrder, @"default");
-    @try {
-        [self.source setValue:@{ @"enable_groups" : @"true", @"count" : @"200" } forKey:@"_additionalEndpointParameters"];
-    } @catch (NSException *exception) {
-        OhrtLog(@"follow back: the fetcher takes no extra request settings");
-    }
     ((void (*)(id, SEL, id))objc_msgSend)(self.source, setDelegate, self);
 
     __weak typeof(self) weakSelf = self;
@@ -182,7 +201,23 @@ static BOOL OhrtIsConnectionError(id error) {
     // If the fetcher is still waiting on the last request, asking again
     // could make it skip a page, and a skipped page of followers is people
     // wrongly named. Its answer is waited for instead.
-    if (!OhrtCallBool(self.source, @"loading")) OhrtCallVoid(self.source, @"fetchData");
+    if (!OhrtCallBool(self.source, @"loading")) {
+        if (self.pages == 0) {
+            OhrtCallVoid(self.source, @"fetchData");
+        } else {
+            OhrtNextPage next = OhrtNextPageRoutine();
+            id marker = OhrtCall(self.source, @"maxID");
+            // The routine does nothing without a marker, and nothing would
+            // ever answer.
+            if (!next || ![marker isKindOfClass:[NSString class]] || ![marker length]) {
+                OhrtLog(@"follow back: no way to ask for page %u", self.pages + 1);
+                self.awaiting = NO;
+                [self finish:OhrtScanEndStalled];
+                return;
+            }
+            next(self.source);
+        }
+    }
     // If no answer comes at all, the check does not hang. Silence is what a
     // connection that has stalled looks like, so it is treated as one, not
     // as Instagram refusing.
