@@ -87,6 +87,7 @@ FOUNDATION_EXPORT void OhrtProbeUser(id user, BOOL mine);
 FOUNDATION_EXPORT NSString *const kOhrtUnfollowedKey;
 FOUNDATION_EXPORT NSString *const kOhrtUnfollowedChangedNotification;
 FOUNDATION_EXPORT void OhrtUnfollowedLook(BOOL asked);
+FOUNDATION_EXPORT void OhrtInstallUnfollowed(void);
 FOUNDATION_EXPORT void OhrtUnfollowedTake(NSString *account, NSDictionary<NSString *, NSString *> *followers, long expected);
 FOUNDATION_EXPORT NSDictionary *OhrtUnfollowedState(void);
 // Reading the followers alone with follow back's reader and rules

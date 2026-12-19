@@ -170,6 +170,7 @@ static void OhrtAppLaunching(void) {
     OhrtInstallActivity();
     OhrtInstallMessages();
     OhrtInstallLikes();
+    OhrtInstallUnfollowed();
     OhrtInstallPostFacts();
     OhrtInstallFixes();
     OhrtInstallSideloadKeys();

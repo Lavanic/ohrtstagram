@@ -9,10 +9,10 @@
 // it has been missing from two readings hours apart. One that turns up
 // again in between is never named.
 //
-// A reading is made without being asked only when the calico jack tab is
-// opened, at most once in 20 hours, and then only if Instagram's count of
-// your followers has moved, someone is waiting for a second look, or a week
-// has passed. What is kept is account ids and usernames, in a file of the
+// A reading is made without being asked a little after the app comes to the
+// front, or when the calico jack tab is opened: at most once in 20 hours, and
+// then only if Instagram's count of your followers has moved or a week has
+// passed. When someone is waiting for a second look it comes after 6 hours. What is kept is account ids and usernames, in a file of the
 // app's own on this phone.
 #import "Ohrt.h"
 #import "OhrtLogic.h"
@@ -272,7 +272,8 @@ void OhrtUnfollowedLook(BOOL asked) {
     NSTimeInterval now = [NSDate date].timeIntervalSince1970, last = MAX([kept[@"readAt"] doubleValue], [kept[@"triedAt"] doubleValue]);
     NSTimeInterval broke = [kept[@"brokeAt"] doubleValue];
     if (!asked && broke > 0 && now - broke < kOhrtReadWhenAsked) return skip([NSString stringWithFormat:@"a reading was cut short %.0f minutes ago", (now - broke) / 60]);
-    if (asked ? !OhrtUnfollowedMayAsk() : !OhrtFollowersDue(now, last, [kept[@"expected"] longValue], OhrtUnfollowedCountNow(), [kept[@"waiting"] count] > 0, kOhrtReadLeast, kOhrtReadMost)) {
+    if (asked ? !OhrtUnfollowedMayAsk() : !OhrtFollowersDue(now, last, [kept[@"expected"] longValue], OhrtUnfollowedCountNow(), [kept[@"waiting"] count] > 0,
+                                                                [kept[@"waiting"] count] > 0 ? kOhrtSettleApart : kOhrtReadLeast, kOhrtReadMost)) {
         return skip([NSString stringWithFormat:@"not due: last %.1f hours ago, count then %ld and now %ld, %lu waiting", last > 0 ? (now - last) / 3600 : -1, [kept[@"expected"] longValue],
                                                OhrtUnfollowedCountNow(), (unsigned long)[kept[@"waiting"] count]]);
     }
@@ -324,6 +325,18 @@ NSDictionary *OhrtUnfollowedState(void) {
     NSMutableDictionary *state = [NSMutableDictionary dictionary];
     state[@"events"] = kept[@"events"] ?: @[];
     state[@"waiting"] = @([kept[@"waiting"] count]);
+    // Missing from the last reading and not yet named, newest first.
+    NSMutableArray<NSDictionary *> *unconfirmed = [NSMutableArray array];
+    NSDictionary<NSString *, NSDictionary *> *waiting = kept[@"waiting"];
+    for (NSString *account in waiting) {
+        NSDictionary *entry = waiting[account];
+        [unconfirmed addObject:@{@"pk" : account, @"username" : entry[@"username"] ?: @"", @"missed" : entry[@"first"] ?: @0}];
+    }
+    [unconfirmed sortUsingComparator:^NSComparisonResult(NSDictionary *one, NSDictionary *other) {
+        NSComparisonResult order = [other[@"missed"] compare:one[@"missed"]];
+        return order != NSOrderedSame ? order : [one[@"pk"] compare:other[@"pk"]];
+    }];
+    state[@"unconfirmed"] = unconfirmed;
     for (NSString *key in @[ @"readAt", @"firstAt", @"listed" ]) {
         if (kept[key]) state[key] = kept[key];
     }
@@ -335,4 +348,20 @@ NSDictionary *OhrtUnfollowedState(void) {
     if (askAt > 0) state[@"askAt"] = @(askAt);
     state[@"mayAsk"] = @(OhrtUnfollowedMayAsk());
     return state;
+}
+
+void OhrtInstallUnfollowed(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // A reading that is due starts by itself once the app has been in
+        // front for a while, whichever screen is open.
+        [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) return;
+                OhrtTry(@"unfollowed", ^{
+                    OhrtUnfollowedLook(NO);
+                });
+            });
+        }];
+    });
 }
