@@ -671,6 +671,9 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
 
 // Who has stopped following, newest first, under a line saying where the
 // list stands. Tapping that line reads the followers again when it may.
+// The newest this many are listed; a bad week should not be cut off at ten.
+static const NSUInteger kOhrtUnfollowedRows = 50;
+
 - (OhrtAboutBox *)unfollowed {
     NSDictionary *state = OhrtUnfollowedState();
     if (!state) return nil;
@@ -733,7 +736,7 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
     }
     [rows addObject:first];
     for (NSDictionary *entry in state[@"unconfirmed"]) {
-        if (rows.count > 10) break;
+        if (rows.count > kOhrtUnfollowedRows) break;
         NSString *name = [entry[@"username"] length] ? [@"@" stringByAppendingString:entry[@"username"]] : [@"@id " stringByAppendingString:[entry[@"pk"] description]];
         OhrtAboutRow *row = OhrtAboutPlain(name, @"to confirm",
                                            [NSString stringWithFormat:@"Missing from your followers at the reading on %@. Not confirmed yet: one list can leave someone out. The next reading settles it, "
@@ -742,7 +745,7 @@ static UIFont *OhrtAboutFont(CGFloat advance, UIFontWeight weight) {
         [rows addObject:row];
     }
     for (NSDictionary *event in events) {
-        if (rows.count > 10) break;
+        if (rows.count > kOhrtUnfollowedRows) break;
         if (![event isKindOfClass:[NSDictionary class]] || ![event[@"username"] isKindOfClass:[NSString class]]) continue;
         NSString *name = [event[@"username"] length] ? [@"@" stringByAppendingString:event[@"username"]] : [@"@id " stringByAppendingString:[event[@"pk"] description]];
         OhrtAboutRow *row = OhrtAboutPlain(name, on(event[@"missed"]),
